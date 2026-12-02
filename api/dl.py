@@ -49,9 +49,12 @@ class handler(BaseHTTPRequestHandler):
         name = p.get("n") or "plt-save.mp4"
         ext = name.rsplit(".", 1)[-1].lower()
         ctype = {"mp3": "audio/mpeg", "m4a": "audio/mp4", "webm": "video/webm"}.get(ext, "video/mp4")
-        if p.get("a"):
-            return self._merge(p, name, ctype)
-        return self._single(p, name, ctype)
+        sent = self._merge(p, name, ctype) if p.get("a") else self._single(p, name, ctype)
+        if sent is not None:
+            core.log_event(self.headers, event="Tải về", platform=p.get("p", ""), link=p.get("l", ""),
+                           title=p.get("t", ""), channel=p.get("o", ""), quality=p.get("q", ""),
+                           size_mb=round(sent / 1048576, 1) if sent else "", source="Web",
+                           status="OK" if sent > 0 else "Lỗi")
 
     def _single(self, p, name, ctype):
         """Tải thẳng 1 file (đã có sẵn tiếng) qua máy chủ để đặt tên plt-save_..."""
@@ -60,17 +63,21 @@ class handler(BaseHTTPRequestHandler):
                                   stream=True, timeout=20)
             r.raise_for_status()
         except Exception:
-            return error_page(self, 502, "Không tải được video (link gốc có thể đã hết hạn). Vui lòng thử lại.")
+            error_page(self, 502, "Không tải được video (link gốc có thể đã hết hạn). Vui lòng thử lại.")
+            return 0
+        sent = 0
         try:
             self._headers(name, ctype, r.headers.get("Content-Length"))
             for chunk in r.iter_content(CHUNK):
                 if chunk:
                     self.wfile.write(chunk)
                     self.wfile.flush()
+                    sent += len(chunk)
         except (BrokenPipeError, ConnectionResetError):
             pass
         finally:
             r.close()
+        return sent
 
     def _merge(self, p, name, ctype):
         """Ghép hình + tiếng rồi truyền thẳng về trình duyệt."""
@@ -80,17 +87,21 @@ class handler(BaseHTTPRequestHandler):
             first = proc.stdout.read(CHUNK)
             if not first:
                 proc.kill()
-                return error_page(self, 502, "Không ghép được video (link gốc có thể đã hết hạn). Vui lòng thử lại.")
+                error_page(self, 502, "Không ghép được video (link gốc có thể đã hết hạn). Vui lòng thử lại.")
+                return 0
             self._headers(name, ctype)
             self.wfile.write(first)
+            sent = len(first)
             while True:
                 chunk = proc.stdout.read(CHUNK)
                 if not chunk:
                     break
                 self.wfile.write(chunk)
                 self.wfile.flush()
+                sent += len(chunk)
         except (BrokenPipeError, ConnectionResetError):
             pass  # người dùng huỷ tải
         finally:
             if proc.poll() is None:
                 proc.kill()
+        return locals().get("sent", 0)

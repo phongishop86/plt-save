@@ -27,11 +27,16 @@ class handler(BaseHTTPRequestHandler):
         fmt = core.pick_format(info["formats"], body.get("label"))
         if not fmt:
             return web.send_json(self, 422, {"ok": False, "error": "Không tìm thấy chất lượng đã chọn."})
+        row = dict(event="Gửi Telegram", platform=info["platform"], link=info.get("link", ""), title=info.get("title", ""),
+                   channel=info.get("channel", ""), duration=info.get("duration") or "", quality=fmt.get("label", ""),
+                   size_mb=round(fmt["filesize"] / 1048576, 1) if fmt.get("filesize") else "", source="Web")
         try:
             core.send_to_chat(chat_id, info, fmt, info["platform"])
-            return web.send_json(self, 200, {"ok": True})
+            web.send_json(self, 200, {"ok": True})
+            return core.log_event(self.headers, status="OK", **row)
         except Exception as e:  # noqa
             msg = str(e)
+            core.log_event(self.headers, status="Lỗi", note=msg[:200], **row)
             if "chat not found" in msg.lower() or "blocked" in msg.lower():
                 return web.send_json(self, 401, {"ok": False, "need_connect": True,
                                                  "error": "Bot chưa được mở hoặc đã bị chặn. Vui lòng kết nối lại."})

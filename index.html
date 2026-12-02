@@ -263,7 +263,7 @@ footer a:hover{color:#fff}
       <div><b id="f-name"></b><br>📍 <span id="f-addr"></span></div>
       <div>📞 Hotline / Zalo: <a id="f-phone" href="#"><b></b></a><br>🌐 <a id="f-web" href="#"><b></b></a></div>
     </div>
-    <p class="legal">Chỉ dùng để tải video của chính bạn hoặc đã được chủ sở hữu cho phép. Chúng tôi không lưu trữ video. Không liên kết với Facebook, Douyin, YouTube. Yêu cầu gỡ nội dung / bản quyền: <a id="f-mail" href="#"></a></p>
+    <p class="legal">Chỉ dùng để tải video của chính bạn hoặc đã được chủ sở hữu cho phép. Chúng tôi không lưu trữ video; hệ thống chỉ ghi nhận link video công khai và thống kê ẩn danh (không lưu IP) để cải thiện dịch vụ. Không liên kết với Facebook, Douyin, YouTube. Yêu cầu gỡ nội dung / bản quyền: <a id="f-mail" href="#"></a></p>
   </div>
 </footer>
 
@@ -349,6 +349,7 @@ const dur = s => s ? `${Math.floor(s/60)}:${String(Math.round(s%60)).padStart(2,
 const PNAME = {facebook:"Facebook", douyin:"Douyin", youtube:"YouTube"};
 const LS = { get:k=>{try{return localStorage.getItem(k)}catch{return null}}, set:(k,v)=>{try{localStorage.setItem(k,v)}catch{}}, del:k=>{try{localStorage.removeItem(k)}catch{}} };
 let cur = null, sel = 0, BOT = "PLT_TaiVideo_bot";
+let SRC = new URLSearchParams(location.search).get("source") === "pwa" ? "pwa" : "web"; // nguồn vào, để thống kê
 
 function toast(t, ms = 3500) {
   const d = document.createElement("div"); d.className = "toast"; d.textContent = t;
@@ -363,7 +364,7 @@ async function fetchInfo(url, preLabel) {
   go.disabled = true; go.textContent = "Đang xử lý...";
   res.innerHTML = `<div class="card loading"><div class="spin"></div>Đang lấy video và đo dung lượng, chờ vài giây...</div>`;
   try {
-    const r = await fetch("/api/info", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({url})});
+    const r = await fetch("/api/info", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({url, src: SRC})});
     const d = await r.json();
     if (!d.ok) throw new Error(d.error || "Có lỗi xảy ra");
     cur = d;
@@ -503,6 +504,7 @@ $("#tg-code-ok").onclick = () => {
   const raw = [fromUrl, q.get("text"), q.get("title")].filter(Boolean).join(" ");
   if (!raw) return;
   history.replaceState(null, "", location.pathname);
+  SRC = "share";
   const m = raw.match(/https?:\/\/\S+/);
   if (!m) return toast("Không tìm thấy link video trong nội dung chia sẻ.");
   input.value = m[0];

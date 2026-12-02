@@ -96,6 +96,7 @@ def douyin_info(url: str):
         formats.append({"label": "Nhạc nền MP3", "url": music, "ext": "mp3",
                         "kind": "audio", "height": None, "filesize": None})
     return {"title": item.get("desc") or f"douyin_{vid}",
+            "channel": (item.get("author") or {}).get("nickname") or "",
             "thumbnail": (video.get("cover", {}).get("url_list") or [None])[0],
             "duration": round((video.get("duration") or 0) / 1000) or None,
             "formats": formats}
@@ -170,6 +171,7 @@ def ytdlp_info(url: str):
         formats = [{"label": "Video", "url": info["url"], "ext": info.get("ext", "mp4"),
                     "kind": "av", "height": info.get("height"), "filesize": None}]
     return {"title": info.get("title"), "thumbnail": info.get("thumbnail"),
+            "channel": info.get("uploader") or info.get("channel") or info.get("creator") or "",
             "duration": info.get("duration"), "formats": formats}
 
 
@@ -240,7 +242,7 @@ def get_info(raw: str, with_size=True):
             fill_sizes(data["formats"], platform)
         for f in data["formats"]:
             f["tg_ok"] = bool(f.get("filesize")) and f["filesize"] <= TG_LIMIT
-            f["dl"] = make_dl(f, data.get("title") or "video", platform)
+            f["dl"] = make_dl(f, data.get("title") or "video", platform, url, data.get("channel", ""))
         return 200, {"ok": True, "platform": platform, "link": url, "tg_limit": TG_LIMIT, **data}
     except Exception as e:  # noqa
         return 422, {"ok": False, "platform": platform, "error": friendly_error(e)}
@@ -296,13 +298,14 @@ def file_name(title, ext):
     return f"plt-save_{safe_name(title)}.{ext}"
 
 
-def make_dl(fmt, title, platform):
+def make_dl(fmt, title, platform, link="", channel=""):
     """Link tải qua máy chủ: bản ghép (hình + tiếng) hoặc tải thẳng 1 file, đều đặt tên plt-save_..."""
     if fmt["kind"] == "merge":
         payload = {"v": fmt["video_url"], "a": fmt["audio_url"]}
     else:
         payload = {"v": fmt["url"]}
-    payload.update({"p": platform, "n": file_name(title, fmt["ext"]), "x": int(time.time()) + 7200})
+    payload.update({"p": platform, "n": file_name(title, fmt["ext"]), "x": int(time.time()) + 7200,
+                    "t": (title or "")[:150], "o": (channel or "")[:80], "q": fmt.get("label", ""), "l": link})
     d = _b64e(json.dumps(payload, separators=(",", ":")).encode())
     sig = hmac.new(LINK_SECRET.encode(), d.encode(), hashlib.sha256).hexdigest()[:32]
     return f"/api/dl?d={d}&s={sig}"
@@ -333,6 +336,41 @@ def stream_merge_cmd(video_url, audio_url, platform):
     return [ffmpeg_exe(), "-loglevel", "error", "-user_agent", ua, "-i", video_url,
             "-user_agent", ua, "-i", audio_url, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy",
             "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1"]
+
+
+# ---------------- NHẬT KÝ (Google Sheet qua Apps Script) ----------------
+LOG_WEBHOOK_URL = os.environ.get("LOG_WEBHOOK_URL", "")
+LOG_SECRET = os.environ.get("LOG_SECRET", "")
+
+
+def client_info(headers):
+    """Thiết bị + vị trí gần đúng (Vercel cung cấp). KHÔNG lưu IP."""
+    ua = (headers.get("User-Agent") or "").lower()
+    if "telegrambot" in ua or not ua:
+        device = ""
+    elif "iphone" in ua or "ipad" in ua:
+        device = "iPhone/iPad"
+    elif "android" in ua:
+        device = "Android"
+    else:
+        device = "Máy tính"
+    region = urllib.parse.unquote(headers.get("X-Vercel-IP-City") or "")
+    return {"device": device, "country": headers.get("X-Vercel-IP-Country") or "",
+            "region": region or (headers.get("X-Vercel-IP-Country-Region") or "")}
+
+
+def log_event(headers=None, **row):
+    """Gửi 1 dòng nhật ký; lỗi hay chậm cũng không ảnh hưởng người dùng."""
+    if not LOG_WEBHOOK_URL:
+        return
+    try:
+        if headers is not None:
+            for k, v in client_info(headers).items():
+                row.setdefault(k, v)
+        row["ts"] = int(time.time() * 1000)
+        requests.post(LOG_WEBHOOK_URL, json={"secret": LOG_SECRET, "rows": [row]}, timeout=6)
+    except Exception:
+        pass
 
 
 # ---------------- TELEGRAM ----------------

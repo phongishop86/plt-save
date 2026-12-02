@@ -1,4 +1,4 @@
-# PLT Tải Video – Web v1.4.0 (build 20261124-0750)
+# PLT Tải Video – Web v1.5.0 (build 20261202-1500)
 
 Tính năng: chọn chất lượng có hiện dung lượng → chọn nơi lưu: **Tải về máy** hoặc **Gửi qua Telegram** (bot, ≤50MB).
 Góc **Extension** chỉ hiện trên máy tính, file nằm ở `download/plt-taivideo-ext.zip`.
@@ -64,3 +64,16 @@ Vercel → Settings → Domains → thêm `save.phatloctech.vn`. Vào trang qu�
 - **iPhone**: tạo Phím tắt (hướng dẫn ngay trên web, mục "Tải nhanh bằng nút Chia sẻ"), mở link `https://save.phatloctech.vn/?url=<link đã mã hoá>`.
 - Web tự đọc tham số `url`, `text`, `title` trên đường dẫn, lấy link video và bấm tải tự động.
 - File liên quan: `manifest.webmanifest`, `sw.js`.
+
+## Nhật ký & phân tích xu hướng (v1.5.0)
+- Google Sheet **"PLT Save – Nhật ký & Xu hướng"** trên Drive của đại ca: tab *Tổng quan* (chỉ số, top kênh, top video, theo ngày, theo giờ, theo tỉnh), tab *Nhật ký*, tab *Hướng dẫn*.
+- Web ghi 1 dòng cho mỗi lượt: Lấy link, Tải về, Gửi Telegram, Bot Telegram. Không lưu IP.
+- Nối Sheet với web: dán `tools/apps-script-nhat-ky.gs` vào Apps Script của Sheet → Triển khai thành Ứng dụng web (Thực thi: Tôi, Quyền truy cập: Bất kỳ ai).
+- Thêm 2 biến trên Vercel rồi Redeploy:
+
+| Tên | Giá trị |
+|---|---|
+| `LOG_WEBHOOK_URL` | URL ứng dụng web Apps Script (`https://script.google.com/macros/s/.../exec`) |
+| `LOG_SECRET` | trùng với `SECRET` trong file Apps Script |
+
+- Không có `LOG_WEBHOOK_URL` thì web chạy bình thường, chỉ không ghi nhật ký.

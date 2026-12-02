@@ -61,9 +61,15 @@ def on_update(upd):
         reply(chat_id, "Video lớn hơn 50MB nên bot không gửi được. Bạn tải trên web nhé:",
               [[{"text": "🌐 Mở web tải video", "url": core.SITE_URL}]])
         return
+    row = dict(event="Bot Telegram", platform=info["platform"], link=info.get("link", ""), title=info.get("title", ""),
+               channel=info.get("channel", ""), duration=info.get("duration") or "", quality=fmt.get("label", ""),
+               size_mb=round(fmt["filesize"] / 1048576, 1) if fmt.get("filesize") else "", source="Bot Telegram",
+               device="Telegram")
     try:
         core.send_to_chat(chat_id, info, fmt, info["platform"])
+        core.log_event(None, status="OK", **row)
     except Exception as e:  # noqa
+        core.log_event(None, status="Lỗi", note=str(e)[:200], **row)
         reply(chat_id, "⚠️ " + (str(e) if isinstance(e, ValueError) else "Gửi video thất bại, bạn thử lại sau nhé."))
 
 
