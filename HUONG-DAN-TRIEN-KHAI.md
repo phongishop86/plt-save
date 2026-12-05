@@ -1,4 +1,4 @@
-# PLT Tải Video – Web v1.5.0 (build 20261202-1500)
+# PLT Tải Video – Web v1.6.0 (build 20261205-1630)
 
 Tính năng: chọn chất lượng có hiện dung lượng → chọn nơi lưu: **Tải về máy** hoặc **Gửi qua Telegram** (bot, ≤50MB).
 Góc **Extension** chỉ hiện trên máy tính, file nằm ở `download/plt-taivideo-ext.zip`.
@@ -77,3 +77,17 @@ Vercel → Settings → Domains → thêm `save.phatloctech.vn`. Vào trang qu�
 | `LOG_SECRET` | trùng với `SECRET` trong file Apps Script |
 
 - Không có `LOG_WEBHOOK_URL` thì web chạy bình thường, chỉ không ghi nhật ký.
+
+## Lồng tiếng Việt – chỉ để xem cá nhân (v1.6.0)
+- Trên thẻ kết quả có công tắc **🎙 Lồng tiếng Việt**. Bật: máy chủ tách âm thanh 5 phút đầu, Gemini nghe + dịch kèm mốc thời gian; trình duyệt đọc to bằng giọng tiếng Việt có sẵn trong máy (Web Speech API), hiện phụ đề song ngữ, hạ tiếng gốc.
+- Không tạo file âm thanh, không có nút tải/gửi bản lồng tiếng.
+- Giới hạn: 5 lượt/ngày/trình duyệt (bật lại video đã dịch không tốn lượt), video tối đa 30 phút (dịch 5 phút đầu).
+- Biến môi trường trên Vercel:
+
+| Tên | Giá trị |
+|---|---|
+| `GEMINI_API_KEY` | API key lấy miễn phí tại Google AI Studio (aistudio.google.com → Get API key) |
+| `GEMINI_MODEL` | (tuỳ chọn) tên model, mặc định `gemini-flash-latest` |
+
+- Không có `GEMINI_API_KEY` thì nút vẫn hiện nhưng báo "chưa được bật trên máy chủ".
+- Nhật ký ghi thêm sự kiện **Lồng tiếng** vào Google Sheet.

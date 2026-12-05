@@ -15,6 +15,10 @@
     "api/dl.py": {
       "maxDuration": 300,
       "includeFiles": "lib/**"
+    },
+    "api/dub.py": {
+      "maxDuration": 150,
+      "includeFiles": "lib/**"
     }
   }
 }
