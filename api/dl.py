@@ -49,7 +49,13 @@ class handler(BaseHTTPRequestHandler):
         name = p.get("n") or "plt-save.mp4"
         ext = name.rsplit(".", 1)[-1].lower()
         ctype = {"mp3": "audio/mpeg", "m4a": "audio/mp4", "webm": "video/webm"}.get(ext, "video/mp4")
-        sent = self._merge(p, name, ctype) if p.get("a") else self._single(p, name, ctype)
+        if p.get("m") == "mp3":
+            sent = self._pipe(core.mp3_cmd(p["v"], p.get("p", "")), name, "audio/mpeg",
+                              "Không chuyển được MP3 (link gốc có thể đã hết hạn). Vui lòng thử lại.")
+        elif p.get("a"):
+            sent = self._merge(p, name, ctype)
+        else:
+            sent = self._single(p, name, ctype)
         if sent is not None:
             core.log_event(self.headers, event="Tải về", platform=p.get("p", ""), link=p.get("l", ""),
                            title=p.get("t", ""), channel=p.get("o", ""), quality=p.get("q", ""),
@@ -81,13 +87,17 @@ class handler(BaseHTTPRequestHandler):
 
     def _merge(self, p, name, ctype):
         """Ghép hình + tiếng rồi truyền thẳng về trình duyệt."""
-        proc = subprocess.Popen(core.stream_merge_cmd(p["v"], p["a"], p.get("p", "")),
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        return self._pipe(core.stream_merge_cmd(p["v"], p["a"], p.get("p", "")), name, ctype,
+                          "Không ghép được video (link gốc có thể đã hết hạn). Vui lòng thử lại.")
+
+    def _pipe(self, cmd, name, ctype, err_msg):
+        """Chạy ffmpeg và truyền thẳng kết quả về trình duyệt."""
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         try:
             first = proc.stdout.read(CHUNK)
             if not first:
                 proc.kill()
-                error_page(self, 502, "Không ghép được video (link gốc có thể đã hết hạn). Vui lòng thử lại.")
+                error_page(self, 502, err_msg)
                 return 0
             self._headers(name, ctype)
             self.wfile.write(first)

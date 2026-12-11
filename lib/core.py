@@ -202,6 +202,8 @@ def fill_sizes(formats, platform):
     for f in formats:
         if f.get("filesize"):
             continue
+        if f["kind"] == "mp3":
+            continue
         if f["kind"] == "merge":
             if not f.get("v_size"):
                 jobs.append((f, "v_size", f["video_url"]))
@@ -220,6 +222,19 @@ def fill_sizes(formats, platform):
 
 
 # ---------------- XỬ LÝ CHÍNH ----------------
+def add_mp3(data):
+    """Thêm lựa chọn MP3 128k (máy chủ chuyển từ âm thanh gốc)."""
+    fm = data["formats"]
+    src = next((f["url"] for f in fm if f["kind"] == "audio" and f.get("url") and f["ext"] != "mp3"), None) \
+        or next((f["url"] for f in reversed(fm) if f["kind"] == "av" and f.get("url")), None) \
+        or next((f["audio_url"] for f in fm if f["kind"] == "merge"), None)
+    if not src:
+        return
+    dur = data.get("duration") or 0
+    fm.append({"kind": "mp3", "label": "MP3 128k", "ext": "mp3", "url": "", "src_url": src, "height": None,
+               "filesize": int(dur * 16000) if dur else None, "estimated": True})
+
+
 def extract_link(text: str):
     text = (text or "").strip()
     m = re.search(r"https?://\S+", text)
@@ -238,6 +253,7 @@ def get_info(raw: str, with_size=True):
         data = douyin_info(url) if platform == "douyin" else ytdlp_info(url)
         if not data["formats"]:
             return 422, {"ok": False, "error": "Không tìm thấy định dạng tải được."}
+        add_mp3(data)
         if with_size:
             fill_sizes(data["formats"], platform)
         for f in data["formats"]:
@@ -302,6 +318,8 @@ def make_dl(fmt, title, platform, link="", channel=""):
     """Link tải qua máy chủ: bản ghép (hình + tiếng) hoặc tải thẳng 1 file, đều đặt tên plt-save_..."""
     if fmt["kind"] == "merge":
         payload = {"v": fmt["video_url"], "a": fmt["audio_url"]}
+    elif fmt["kind"] == "mp3":
+        payload = {"v": fmt["src_url"], "m": "mp3"}
     else:
         payload = {"v": fmt["url"]}
     payload.update({"p": platform, "n": file_name(title, fmt["ext"]), "x": int(time.time()) + 7200,
@@ -328,6 +346,12 @@ def read_dl(d, sig):
         if not any(host == h or host.endswith("." + h) for h in DL_HOSTS):
             return None
     return p
+
+
+def mp3_cmd(src, platform, out="pipe:1"):
+    """Chuyển âm thanh sang MP3 128k (dùng bộ mã hoá MP3 có sẵn trong ffmpeg)."""
+    return [ffmpeg_exe(), "-loglevel", "error", "-y", "-user_agent", ua_for(platform), "-i", src,
+            "-vn", "-ac", "2", "-b:a", "128k", "-f", "mp3", out]
 
 
 def stream_merge_cmd(video_url, audio_url, platform):
@@ -432,7 +456,15 @@ def send_to_chat(chat_id, info, fmt, platform):
     title = info.get("title") or "Video"
     paths = []
     try:
-        if fmt["kind"] == "merge":
+        if fmt["kind"] == "mp3":
+            src = download_tmp(fmt["src_url"], platform, "src"); paths.append(src)
+            path = src + ".mp3"; paths.append(path)
+            r = subprocess.run(mp3_cmd(src, platform, path), capture_output=True, timeout=60)
+            if r.returncode != 0 or not os.path.exists(path):
+                raise ValueError("Chuyển MP3 thất bại, vui lòng thử lại.")
+            if os.path.getsize(path) > TG_LIMIT:
+                raise ValueError("File MP3 lớn hơn 50MB, bot Telegram không gửi được.")
+        elif fmt["kind"] == "merge":
             v = download_tmp(fmt["video_url"], platform, "mp4"); paths.append(v)
             a = download_tmp(fmt["audio_url"], platform, "m4a"); paths.append(a)
             path = merge_av(v, a); paths.append(path)
@@ -441,7 +473,7 @@ def send_to_chat(chat_id, info, fmt, platform):
         caption = f"🎬 {title[:300]}\n🎞 {fmt['label']}\n\n{PROMO}"
         fname = file_name(title, fmt["ext"])
         with open(path, "rb") as fh:
-            if fmt["kind"] == "audio":
+            if fmt["kind"] in ("audio", "mp3"):
                 tg("sendAudio", data={"chat_id": chat_id, "caption": caption, "title": title[:60]},
                    files={"audio": (fname, fh)})
             elif fmt["ext"] == "mp4":

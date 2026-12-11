@@ -1,4 +1,4 @@
-# PLT Tải Video – Web v1.6.0 (build 20261205-1630)
+# PLT Tải Video – Web v1.7.0 (build 20261211-1030)
 
 Tính năng: chọn chất lượng có hiện dung lượng → chọn nơi lưu: **Tải về máy** hoặc **Gửi qua Telegram** (bot, ≤50MB).
 Góc **Extension** chỉ hiện trên máy tính, file nằm ở `download/plt-taivideo-ext.zip`.
@@ -91,3 +91,8 @@ Vercel → Settings → Domains → thêm `save.phatloctech.vn`. Vào trang qu�
 
 - Không có `GEMINI_API_KEY` thì nút vẫn hiện nhưng báo "chưa được bật trên máy chủ".
 - Nhật ký ghi thêm sự kiện **Lồng tiếng** vào Google Sheet.
+
+## Tải MP3 + nút tải nổi (web v1.7.0, extension v1.2.0)
+- Danh sách chất lượng có thêm **MP3 128k**: máy chủ chuyển âm thanh gốc sang MP3 rồi truyền thẳng về máy (cũng gửi được qua Telegram).
+- Web nhận tham số `pick=best|720|mp3` (từ nút tải nổi của extension): tự chọn chất lượng và tự bấm Tải về.
+- Extension v1.2.0: nút **⬇ PLT Save** ở góc video trên Facebook, YouTube, TikTok, Douyin; bật/tắt trong popup.

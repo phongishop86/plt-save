@@ -372,6 +372,7 @@ const PNAME = {facebook:"Facebook", douyin:"Douyin", youtube:"YouTube"};
 const LS = { get:k=>{try{return localStorage.getItem(k)}catch{return null}}, set:(k,v)=>{try{localStorage.setItem(k,v)}catch{}}, del:k=>{try{localStorage.removeItem(k)}catch{}} };
 let cur = null, sel = 0, BOT = "PLT_TaiVideo_bot";
 let SRC = new URLSearchParams(location.search).get("source") === "pwa" ? "pwa" : "web"; // nguồn vào, để thống kê
+let PICK = new URLSearchParams(location.search).get("pick") || ""; // từ nút tải nổi của extension: best | 720 | mp3
 
 function toast(t, ms = 3500) {
   const d = document.createElement("div"); d.className = "toast"; d.textContent = t;
@@ -395,6 +396,7 @@ async function fetchInfo(url, preLabel) {
     sel = i >= 0 ? i : 0;
     render();
     renderDub(d);
+    if (PICK) autoPick(PICK);
   } catch (err) {
     res.innerHTML = `<div class="card err">⚠️ ${esc(err.message === "Failed to fetch" ? "Mất kết nối, vui lòng thử lại." : err.message)}</div>`;
   } finally { go.disabled = false; go.textContent = "Tải video"; }
@@ -407,7 +409,7 @@ function render() {
   if (firstAv < 0) firstAv = d.formats.findIndex(f => f.kind === "merge");
   const items = d.formats.map((f, i) => {
     const res = f.width && f.height ? `${f.width}×${f.height}` : f.height ? `${f.height}p` : "";
-    const desc = f.kind === "audio" ? "Chỉ âm thanh"
+    const desc = f.kind === "mp3" ? "Chỉ âm thanh · máy chủ chuyển sang MP3" : f.kind === "audio" ? "Chỉ âm thanh"
       : res || "Video";
     const badges = (i === firstAv ? `<span class="badge b-best">Khuyên dùng</span>` : "")
       + (f.filesize && f.filesize > lim ? `<span class="badge b-big">&gt; 50MB</span>` : "")
@@ -415,7 +417,7 @@ function render() {
     return `<label class="q ${i === sel ? "on" : ""}">
       <input type="radio" name="q" value="${i}" ${i === sel ? "checked" : ""}>
       <div class="ql"><b>${esc(f.label)}</b>${badges}<small>${desc} · ${esc(f.ext.toUpperCase())}</small></div>
-      <div class="sz">${fmtSize(f.filesize)}</div></label>`;
+      <div class="sz">${f.estimated && f.filesize ? "~" : ""}${fmtSize(f.filesize)}</div></label>`;
   }).join("");
 
   res.innerHTML = `<div class="card"><div class="res">
@@ -493,6 +495,25 @@ async function sendTelegram() {
   } finally { btn.disabled = false; }
 }
 
+/* Nút tải nổi (extension) mở web kèm pick=best|720|mp3: tự chọn chất lượng rồi tự tải */
+function autoPick(p) {
+  PICK = "";
+  const fm = cur.formats, vids = fm.map((f, i) => ({ f, i })).filter(x => ["av", "merge"].includes(x.f.kind));
+  let idx = -1;
+  if (p === "mp3") idx = fm.findIndex(f => f.kind === "mp3");
+  else if (vids.length) {
+    const h = x => x.f.height || (/HD/i.test(x.f.label) ? 720 : 480);
+    if (p === "720") {
+      const ok = vids.filter(x => h(x) <= 720).sort((a, b) => h(b) - h(a));
+      idx = (ok[0] || vids.sort((a, b) => h(a) - h(b))[0]).i;
+    } else idx = vids.sort((a, b) => h(b) - h(a))[0].i;
+  }
+  if (idx < 0) return toast("Không có lựa chọn phù hợp, bạn chọn chất lượng bên dưới nhé.");
+  sel = idx; render();
+  toast("⏳ Đang tải " + cur.formats[idx].label + "...");
+  setTimeout(() => $("#btn-dl") && $("#btn-dl").click(), 600);
+}
+
 /* ===== Lồng tiếng Việt – CHỈ ĐỂ XEM CÁ NHÂN trên web (không tải/gửi bản lồng tiếng) ===== */
 const DUB_MAX_DAY = 5;
 const dubS = { on: false, segs: null, last: -1, voices: [], raf: 0 };
@@ -513,7 +534,7 @@ function dubQuota(add) {
 function previewSrc(d) {
   const av = d.formats.find(f => f.kind === "av" && f.url);
   if (av && d.platform !== "youtube") return av.url;
-  const any = d.formats.find(f => f.kind !== "audio" && f.dl);
+  const any = d.formats.find(f => !["audio", "mp3"].includes(f.kind) && f.dl);
   return any ? any.dl : "";
 }
 function loadVoices() {
@@ -527,7 +548,7 @@ function loadVoices() {
   if (pref >= 0) sel.value = pref;
 }
 function renderDub(d) {
-  if (!d.formats.some(f => f.kind !== "audio")) return;
+  if (!d.formats.some(f => !["audio", "mp3"].includes(f.kind))) return;
   $("#dub").innerHTML = `<div class="card">
     <div class="dub-head"><span style="font-size:24px">🎙</span>
       <div class="t"><b>Lồng tiếng Việt</b><small>Thử nghiệm · AI dịch lời thoại, máy bạn đọc to · chỉ để xem trên web</small></div>
