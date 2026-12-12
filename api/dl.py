@@ -48,24 +48,41 @@ class handler(BaseHTTPRequestHandler):
             return error_page(self, 403, "Link tải đã hết hạn. Vui lòng dán lại link video và bấm Tải video.")
         name = p.get("n") or "plt-save.mp4"
         ext = name.rsplit(".", 1)[-1].lower()
-        ctype = {"mp3": "audio/mpeg", "m4a": "audio/mp4", "webm": "video/webm"}.get(ext, "video/mp4")
-        if p.get("m") == "mp3":
-            sent = self._pipe(core.mp3_cmd(p["v"], p.get("p", "")), name, "audio/mpeg",
+        ctype = {"mp3": "audio/mpeg", "m4a": "audio/mp4", "webm": "video/webm", "srt": "application/x-subrip"}.get(ext, "video/mp4")
+        plat, hdr = p.get("p", ""), p.get("h") or {}
+        clip = core.parse_clip(q.get("cs"), q.get("ce")) if p.get("m") != "srt" else None
+        if clip:  # tên file ghi rõ đoạn đã cắt
+            name = name.rsplit(".", 1)[0] + core.clip_tag(clip) + "." + ext
+        if p.get("m") == "srt":
+            sent = self._pipe(core.srt_cmd(p["v"], plat, hdr), name, ctype,
+                              "Không tải được phụ đề (link có thể đã hết hạn). Vui lòng thử lại.")
+            event = "Tải phụ đề"
+        elif p.get("m") == "mp3":
+            sent = self._pipe(core.mp3_cmd(p["v"], plat, hdr=hdr, clip=clip), name, "audio/mpeg",
                               "Không chuyển được MP3 (link gốc có thể đã hết hạn). Vui lòng thử lại.")
+            event = "Tải về"
         elif p.get("a"):
-            sent = self._merge(p, name, ctype)
+            sent = self._pipe(core.stream_merge_cmd(p["v"], p["a"], plat, hdr, clip), name, ctype,
+                              "Không ghép được video (link gốc có thể đã hết hạn). Vui lòng thử lại.")
+            event = "Tải về"
+        elif clip:
+            sent = self._pipe(core.single_cmd(p["v"], plat, ext, hdr, clip), name, ctype,
+                              "Không cắt được video (link gốc có thể đã hết hạn). Vui lòng thử lại.")
+            event = "Tải về"
         else:
             sent = self._single(p, name, ctype)
+            event = "Tải về"
         if sent is not None:
-            core.log_event(self.headers, event="Tải về", platform=p.get("p", ""), link=p.get("l", ""),
-                           title=p.get("t", ""), channel=p.get("o", ""), quality=p.get("q", ""),
+            q_label = p.get("q", "") + (f" · cắt {clip[0]:g}s–{clip[0] + clip[1]:g}s" if clip else "")
+            core.log_event(self.headers, event=event, platform=plat, link=p.get("l", ""),
+                           title=p.get("t", ""), channel=p.get("o", ""), quality=q_label,
                            size_mb=round(sent / 1048576, 1) if sent else "", source="Web",
                            status="OK" if sent > 0 else "Lỗi")
 
     def _single(self, p, name, ctype):
         """Tải thẳng 1 file (đã có sẵn tiếng) qua máy chủ để đặt tên plt-save_..."""
         try:
-            r = core.requests.get(p["v"], headers={"User-Agent": core.ua_for(p.get("p", ""))},
+            r = core.requests.get(p["v"], headers=core.http_headers(p.get("p", ""), p.get("h")),
                                   stream=True, timeout=20)
             r.raise_for_status()
         except Exception:
@@ -84,11 +101,6 @@ class handler(BaseHTTPRequestHandler):
         finally:
             r.close()
         return sent
-
-    def _merge(self, p, name, ctype):
-        """Ghép hình + tiếng rồi truyền thẳng về trình duyệt."""
-        return self._pipe(core.stream_merge_cmd(p["v"], p["a"], p.get("p", "")), name, ctype,
-                          "Không ghép được video (link gốc có thể đã hết hạn). Vui lòng thử lại.")
 
     def _pipe(self, cmd, name, ctype, err_msg):
         """Chạy ffmpeg và truyền thẳng kết quả về trình duyệt."""

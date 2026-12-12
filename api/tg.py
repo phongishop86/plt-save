@@ -25,13 +25,15 @@ class handler(BaseHTTPRequestHandler):
         if not info.get("ok"):
             return web.send_json(self, code, info)
         fmt = core.pick_format(info["formats"], body.get("label"))
+        clip = core.parse_clip((body.get("clip") or {}).get("start"), (body.get("clip") or {}).get("end"),
+                               info.get("duration"))
         if not fmt:
             return web.send_json(self, 422, {"ok": False, "error": "Không tìm thấy chất lượng đã chọn."})
         row = dict(event="Gửi Telegram", platform=info["platform"], link=info.get("link", ""), title=info.get("title", ""),
-                   channel=info.get("channel", ""), duration=info.get("duration") or "", quality=fmt.get("label", ""),
+                   channel=info.get("channel", ""), duration=info.get("duration") or "", quality=fmt.get("label", "") + (f" · cắt {clip[0]:g}s–{clip[0] + clip[1]:g}s" if clip else ""),
                    size_mb=round(fmt["filesize"] / 1048576, 1) if fmt.get("filesize") else "", source="Web")
         try:
-            core.send_to_chat(chat_id, info, fmt, info["platform"])
+            core.send_to_chat(chat_id, info, fmt, info["platform"], clip)
             web.send_json(self, 200, {"ok": True})
             return core.log_event(self.headers, status="OK", **row)
         except Exception as e:  # noqa

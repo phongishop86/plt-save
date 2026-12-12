@@ -9,9 +9,22 @@ from lib import core, web  # noqa: E402
 SOURCES = {"web": "Web", "share": "Nút Chia sẻ", "pwa": "Ứng dụng (PWA)"}
 
 
+HIDDEN = ("hdr", "src_url", "video_url", "audio_url", "v_size", "a_size")
+
+
+def public(data):
+    """Bỏ header/cookie và link nội bộ trước khi gửi cho trình duyệt."""
+    if not data.get("ok"):
+        return data
+    out = dict(data)
+    out["formats"] = [{k: v for k, v in f.items() if k not in HIDDEN} for f in data["formats"]]
+    out["subs"] = [{k: v for k, v in sb.items() if k not in ("url", "hdr")} for sb in data.get("subs", [])]
+    return out
+
+
 def respond(h, url, src):
     code, data = core.get_info(url)
-    web.send_json(h, code, data)
+    web.send_json(h, code, public(data))
     # ghi nhật ký SAU khi đã trả kết quả cho người dùng
     core.log_event(h.headers, event="Lấy link", platform=data.get("platform", ""),
                    link=data.get("link") or (url or "")[:500], title=data.get("title", ""),

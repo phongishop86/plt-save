@@ -1,4 +1,4 @@
-# PLT Tải Video – Web v1.7.0 (build 20261211-1030)
+# PLT Tải Video – Web v1.8.0 (build 20261212-1800)
 
 Tính năng: chọn chất lượng có hiện dung lượng → chọn nơi lưu: **Tải về máy** hoặc **Gửi qua Telegram** (bot, ≤50MB).
 Góc **Extension** chỉ hiện trên máy tính, file nằm ở `download/plt-taivideo-ext.zip`.
@@ -96,3 +96,11 @@ Vercel → Settings → Domains → thêm `save.phatloctech.vn`. Vào trang qu�
 - Danh sách chất lượng có thêm **MP3 128k**: máy chủ chuyển âm thanh gốc sang MP3 rồi truyền thẳng về máy (cũng gửi được qua Telegram).
 - Web nhận tham số `pick=best|720|mp3` (từ nút tải nổi của extension): tự chọn chất lượng và tự bấm Tải về.
 - Extension v1.2.0: nút **⬇ PLT Save** ở góc video trên Facebook, YouTube, TikTok, Douyin; bật/tắt trong popup.
+
+## v1.8.0 – thêm nền tảng, cắt đoạn, phụ đề, nâng cấp lồng tiếng
+- **Nền tảng mới**: TikTok (không logo), Instagram (bài công khai), Bilibili, X (Twitter), Vimeo.
+- **Giả lập trình duyệt** (thư viện `curl_cffi` trong requirements.txt): yt-dlp bắt tay mã hoá giống Chrome thật, ít bị chặn hơn (không áp dụng cho YouTube).
+- Mỗi định dạng mang theo header/cookie mà nền tảng yêu cầu (Referer, Cookie…) – chỉ dùng trên máy chủ, **không gửi ra trình duyệt**.
+- **✂️ Cắt đoạn**: chọn Từ/Đến (phút:giây) khi tải về hoặc gửi Telegram; cắt không mã hoá lại nên lệch tối đa vài giây theo khung hình gần nhất; tên file thêm `_cat-0m30s-1m15s`.
+- **📝 Phụ đề (.srt)**: phụ đề có sẵn trên nền tảng (của người đăng + tự động gốc/Việt/Anh).
+- **Lồng tiếng**: cửa sổ nổi kèm phụ đề (Chrome/Edge máy tính), 3 kiểu phụ đề + cỡ chữ + kéo vị trí, tải phụ đề tiếng Việt `.srt`, ô nhập API key Gemini riêng (bỏ giới hạn 5 lượt/ngày; key chỉ gửi kèm lượt dịch, máy chủ không lưu).

@@ -6,6 +6,6 @@ Trang web con của **Phát Lộc Tech**: https://save.phatloctech.vn
 - Extension Chrome cho máy tính: `download/plt-taivideo-ext.zip`
 - Chạy trên Vercel (Python serverless + yt-dlp)
 
-Phiên bản: web v1.7.0 (build 20261211-1030) · extension PLT Save v1.2.0 (build 20261211-1030)
+Phiên bản: web v1.8.0 (build 20261212-1800) · extension PLT Save v1.2.0 (build 20261211-1030)
 
 Hướng dẫn triển khai: xem [HUONG-DAN-TRIEN-KHAI.md](HUONG-DAN-TRIEN-KHAI.md)

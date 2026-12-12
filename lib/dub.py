@@ -54,9 +54,9 @@ class DubError(Exception):
     pass
 
 
-def extract_audio(url, platform):
+def extract_audio(url, platform, hdr=None):
     """Tách âm thanh (mono 16kHz, AAC 32kbps) 5 phút đầu – chỉ vài MB."""
-    cmd = [core.ffmpeg_exe(), "-loglevel", "error", "-user_agent", core.ua_for(platform), "-i", url,
+    cmd = [core.ffmpeg_exe(), "-loglevel", "error"] + core.ff_input(url, platform, hdr) + [
            "-t", str(MAX_SECONDS), "-vn", "-ac", "1", "-ar", "16000", "-c:a", "aac", "-b:a", "32k",
            "-f", "adts", "pipe:1"]
     r = subprocess.run(cmd, capture_output=True, timeout=100)
@@ -65,16 +65,19 @@ def extract_audio(url, platform):
     return r.stdout
 
 
-def call_gemini(parts):
-    if not GEMINI_API_KEY:
+def call_gemini(parts, key=None):
+    key = key or GEMINI_API_KEY
+    if not key:
         raise DubError("Tính năng lồng tiếng chưa được bật trên máy chủ.")
     body = {"contents": [{"parts": parts + [{"text": PROMPT}]}],
             "generationConfig": {"responseMimeType": "application/json", "responseSchema": SCHEMA,
                                  "temperature": 0.2}}
     r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent",
-                      headers={"x-goog-api-key": GEMINI_API_KEY}, json=body, timeout=110)
+                      headers={"x-goog-api-key": key}, json=body, timeout=110)
     if r.status_code == 429:
-        raise DubError("Hết lượt lồng tiếng miễn phí lúc này. Vui lòng thử lại sau ít phút hoặc ngày mai.")
+        raise DubError("Hết lượt lồng tiếng miễn phí lúc này. Thử lại sau, hoặc nhập API key Gemini của bạn ở mục 🔑 bên dưới.")
+    if r.status_code in (400, 401, 403) and key != GEMINI_API_KEY:
+        raise DubError("API key Gemini của bạn không hợp lệ hoặc chưa bật Gemini API.")
     if r.status_code >= 400:
         raise DubError(f"Dịch vụ dịch đang lỗi ({r.status_code}), vui lòng thử lại sau.")
     try:
@@ -102,15 +105,17 @@ def clean(segments):
 
 
 def pick_audio_url(formats):
+    """Trả (link, header) của nguồn âm thanh nhẹ nhất."""
     for kind in ("audio", "av"):
         c = [f for f in formats if f["kind"] == kind and f.get("url")]
         if c:
-            return c[-1]["url"] if kind == "av" else c[0]["url"]  # av: chọn bản nhẹ nhất
+            f = c[-1] if kind == "av" else c[0]  # av: chọn bản nhẹ nhất
+            return f["url"], f.get("hdr") or {}
     m = [f for f in formats if f["kind"] == "merge"]
-    return m[-1]["audio_url"] if m else None
+    return (m[-1]["audio_url"], m[-1].get("hdr") or {}) if m else (None, None)
 
 
-def dub(link):
+def dub(link, key=None):
     code, info = core.get_info(link, with_size=False)
     if not info.get("ok"):
         raise DubError(info.get("error") or "Không lấy được video.")
@@ -121,16 +126,16 @@ def dub(link):
     if info["platform"] == "youtube":
         try:  # Gemini đọc thẳng link YouTube, tránh việc YouTube chặn máy chủ
             result = call_gemini([{"fileData": {"fileUri": info["link"]},
-                                   "videoMetadata": {"endOffset": f"{MAX_SECONDS}s"}}])
+                                   "videoMetadata": {"endOffset": f"{MAX_SECONDS}s"}}], key)
         except DubError:
             result = None
     if result is None:
-        url = pick_audio_url(info["formats"])
+        url, hdr = pick_audio_url(info["formats"])
         if not url:
             raise DubError("Không tìm thấy âm thanh của video.")
-        audio = extract_audio(url, info["platform"])
+        audio = extract_audio(url, info["platform"], hdr)
         result = call_gemini([{"inlineData": {"mimeType": "audio/aac",
-                                              "data": base64.b64encode(audio).decode()}}])
+                                              "data": base64.b64encode(audio).decode()}}], key)
     segs = clean(result.get("segments"))
     return info, {"ok": True, "language": result.get("language") or "", "segments": segs,
                   "limited": bool(dur and dur > MAX_SECONDS), "max_seconds": MAX_SECONDS}

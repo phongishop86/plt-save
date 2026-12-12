@@ -44,7 +44,46 @@ def detect_platform(url: str) -> str:
         return "youtube"
     if "facebook.com" in u or "fb.watch" in u or "fb.com" in u:
         return "facebook"
+    if "tiktok.com" in u:
+        return "tiktok"
+    if "instagram.com" in u:
+        return "instagram"
+    if "bilibili.com" in u or "b23.tv" in u:
+        return "bilibili"
+    if "twitter.com" in u or "://x.com" in u or ".x.com/" in u:
+        return "twitter"
+    if "vimeo.com" in u:
+        return "vimeo"
     return "other"
+
+
+# Giả lập trình duyệt thật (dấu vân tay TLS) khi có curl_cffi – giúp ít bị chặn
+try:
+    import curl_cffi  # noqa: F401
+    from yt_dlp.networking.impersonate import ImpersonateTarget
+    IMPERSONATE = ImpersonateTarget.from_str("chrome")
+except Exception:  # thư viện chưa cài: chạy như cũ
+    IMPERSONATE = None
+
+
+def http_headers(platform, hdr=None):
+    """Header khi tải file từ máy chủ video (một số nền tảng bắt buộc Referer/Cookie)."""
+    h = {"User-Agent": ua_for(platform)}
+    for k, v in (hdr or {}).items():
+        if k in ("User-Agent", "Referer", "Origin", "Cookie") and v:
+            h[k] = v
+    return h
+
+
+def ff_input(url, platform, hdr=None, clip=None):
+    """Tham số đầu vào ffmpeg: header + (tuỳ chọn) cắt đoạn [bắt đầu, độ dài] trước -i."""
+    h = http_headers(platform, hdr)
+    args = ["-user_agent", h.pop("User-Agent")]
+    if h:
+        args += ["-headers", "".join(f"{k}: {v}\r\n" for k, v in h.items())]
+    if clip:
+        args += ["-ss", str(clip[0]), "-t", str(clip[1])]
+    return args + ["-i", url]
 
 
 def ua_for(platform):
@@ -104,12 +143,27 @@ def douyin_info(url: str):
 
 # ---------------- FACEBOOK / YOUTUBE ----------------
 def ytdlp_info(url: str):
+    platform = detect_platform(url)
     opts = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True,
             "socket_timeout": 15, "http_headers": {"User-Agent": DESKTOP_UA}, "cachedir": False}
+    if IMPERSONATE is not None and platform != "youtube":
+        opts["impersonate"] = IMPERSONATE
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=False)
-    if info.get("_type") == "playlist" and info.get("entries"):
-        info = next(e for e in info["entries"] if e)
+        if info.get("_type") == "playlist" and info.get("entries"):
+            info = next(e for e in info["entries"] if e)
+        hdrs = {}
+        for f in info.get("formats") or []:
+            if not f.get("url"):
+                continue
+            h = {k: v for k, v in (f.get("http_headers") or {}).items() if k in ("Referer", "Origin", "User-Agent")}
+            try:
+                ck = ydl.cookiejar.get_cookie_header(f["url"])
+            except Exception:
+                ck = ""
+            if ck:
+                h["Cookie"] = ck
+            hdrs[f["url"]] = h
 
     av, vonly, aonly = [], [], []
     for f in info.get("formats") or []:
@@ -121,7 +175,7 @@ def ytdlp_info(url: str):
         has_v = vc != "none" and not (vc is None and f.get("video_ext") == "none")
         has_a = ac != "none" and not (ac is None and f.get("audio_ext") == "none")
         h, ext = f.get("height"), f.get("ext") or "mp4"
-        item = {"url": furl, "ext": ext, "height": h, "width": f.get("width"), "q": f.get("quality") or 0,
+        item = {"url": furl, "hdr": hdrs.get(furl) or {}, "ext": ext, "height": h, "width": f.get("width"), "q": f.get("quality") or 0,
                 "filesize": f.get("filesize") or f.get("filesize_approx"), "fid": f.get("format_id") or ""}
         if has_v and has_a:
             name = f"Video {h}p" if h else f"Video {item['fid'].upper()}".strip()
@@ -158,6 +212,7 @@ def ytdlp_info(url: str):
                 size = (v["filesize"] + best_audio["filesize"]) if v["filesize"] and best_audio["filesize"] else None
                 merged.append({"kind": "merge", "label": f"Video {v['height']}p", "ext": "mp4",
                                "height": v["height"], "width": v.get("width"), "url": "", "video_url": v["url"],
+                               "hdr": v.get("hdr") or {},
                                "audio_url": best_audio["url"], "filesize": size,
                                "v_size": v["filesize"], "a_size": best_audio["filesize"]})
         # đã có bản sẵn tiếng: chỉ thêm 1 bản ghép cao nhất; chưa có: tối đa 3 bản
@@ -168,16 +223,48 @@ def ytdlp_info(url: str):
         for k in ("q", "fid", "abr"):
             f.pop(k, None)
     if not formats and info.get("url"):
-        formats = [{"label": "Video", "url": info["url"], "ext": info.get("ext", "mp4"),
+        formats = [{"label": "Video", "url": info["url"], "ext": info.get("ext", "mp4"), "hdr": hdrs.get(info["url"]) or {},
                     "kind": "av", "height": info.get("height"), "filesize": None}]
     return {"title": info.get("title"), "thumbnail": info.get("thumbnail"),
             "channel": info.get("uploader") or info.get("channel") or info.get("creator") or "",
-            "duration": info.get("duration"), "formats": formats}
+            "duration": info.get("duration"), "formats": formats, "subs": pick_subs(info, hdrs)}
+
+
+def pick_subs(info, hdrs=None):
+    """Phụ đề có sẵn trên nền tảng: phụ đề do người đăng tải + phụ đề tự động (gốc, tiếng Việt, tiếng Anh)."""
+    def best(tracks):
+        for want in ("vtt", "srt", "ttml", "srv3"):
+            for t in tracks:
+                if t.get("ext") == want and t.get("url"):
+                    return t
+        return next((t for t in tracks if t.get("url")), None)
+
+    out, seen = [], set()
+    for lang, tracks in (info.get("subtitles") or {}).items():
+        if lang == "live_chat" or len(out) >= 4:
+            continue
+        t = best(tracks or [])
+        if t:
+            out.append({"lang": lang, "name": t.get("name") or lang, "auto": False, "url": t["url"], "ext": t.get("ext")})
+            seen.add(lang)
+    auto = info.get("automatic_captions") or {}
+    orig = next((k for k in auto if k.endswith("-orig")), None) or info.get("language")
+    for lang, label in ((orig, "gốc"), ("vi", "tiếng Việt"), ("en", "tiếng Anh")):
+        if not lang or lang not in auto or lang in seen or lang.replace("-orig", "") in seen:
+            continue
+        t = best(auto[lang])
+        if t:
+            out.append({"lang": lang.replace("-orig", ""), "name": f"Tự động – {label}", "auto": True,
+                        "url": t["url"], "ext": t.get("ext")})
+            seen.add(lang)
+    for x in out:
+        x["hdr"] = (hdrs or {}).get(x["url"]) or {}
+    return out[:6]
 
 
 # ---------------- ĐO DUNG LƯỢNG ----------------
-def probe_size(url, platform):
-    hdr = {"User-Agent": ua_for(platform)}
+def probe_size(url, platform, extra=None):
+    hdr = http_headers(platform, extra)
     try:
         r = requests.head(url, headers=hdr, timeout=6, allow_redirects=True)
         n = int(r.headers.get("Content-Length") or 0)
@@ -213,7 +300,7 @@ def fill_sizes(formats, platform):
             jobs.append((f, "filesize", f["url"]))
     if jobs:
         with ThreadPoolExecutor(max_workers=8) as ex:
-            for (f, key, _), n in zip(jobs, ex.map(lambda j: probe_size(j[2], platform), jobs)):
+            for (f, key, _), n in zip(jobs, ex.map(lambda j: probe_size(j[2], platform, j[0].get("hdr")), jobs)):
                 f[key] = n
     for f in formats:
         if f["kind"] == "merge" and not f.get("filesize") and f.get("v_size") and f.get("a_size"):
@@ -225,13 +312,17 @@ def fill_sizes(formats, platform):
 def add_mp3(data):
     """Thêm lựa chọn MP3 128k (máy chủ chuyển từ âm thanh gốc)."""
     fm = data["formats"]
-    src = next((f["url"] for f in fm if f["kind"] == "audio" and f.get("url") and f["ext"] != "mp3"), None) \
-        or next((f["url"] for f in reversed(fm) if f["kind"] == "av" and f.get("url")), None) \
-        or next((f["audio_url"] for f in fm if f["kind"] == "merge"), None)
-    if not src:
-        return
+    s = next((f for f in fm if f["kind"] == "audio" and f.get("url") and f["ext"] != "mp3"), None) \
+        or next((f for f in reversed(fm) if f["kind"] == "av" and f.get("url")), None)
+    if s:
+        src, hdr = s["url"], s.get("hdr") or {}
+    else:
+        m = next((f for f in fm if f["kind"] == "merge"), None)
+        if not m:
+            return
+        src, hdr = m["audio_url"], m.get("hdr") or {}
     dur = data.get("duration") or 0
-    fm.append({"kind": "mp3", "label": "MP3 128k", "ext": "mp3", "url": "", "src_url": src, "height": None,
+    fm.append({"kind": "mp3", "label": "MP3 128k", "ext": "mp3", "url": "", "src_url": src, "hdr": hdr, "height": None,
                "filesize": int(dur * 16000) if dur else None, "estimated": True})
 
 
@@ -248,7 +339,7 @@ def get_info(raw: str, with_size=True):
         return 400, {"ok": False, "error": "Vui lòng dán link video hợp lệ."}
     platform = detect_platform(url)
     if platform == "other":
-        return 400, {"ok": False, "error": "Hiện hỗ trợ Facebook, Douyin, YouTube."}
+        return 400, {"ok": False, "error": "Hiện hỗ trợ Facebook, YouTube, TikTok, Douyin, Instagram, Bilibili, X (Twitter), Vimeo."}
     try:
         data = douyin_info(url) if platform == "douyin" else ytdlp_info(url)
         if not data["formats"]:
@@ -259,6 +350,9 @@ def get_info(raw: str, with_size=True):
         for f in data["formats"]:
             f["tg_ok"] = bool(f.get("filesize")) and f["filesize"] <= TG_LIMIT
             f["dl"] = make_dl(f, data.get("title") or "video", platform, url, data.get("channel", ""))
+        data.setdefault("subs", [])
+        for sb in data["subs"]:
+            sb["dl"] = make_sub_dl(sb, data.get("title") or "video", platform, url)
         return 200, {"ok": True, "platform": platform, "link": url, "tg_limit": TG_LIMIT, **data}
     except Exception as e:  # noqa
         return 422, {"ok": False, "platform": platform, "error": friendly_error(e)}
@@ -268,6 +362,8 @@ def friendly_error(e: Exception) -> str:
     low = str(e).lower()
     if "sign in to confirm" in low or "not a bot" in low:
         return "YouTube đang chặn máy chủ tạm thời. Vui lòng thử lại sau ít phút."
+    if "instagram" in low and ("login" in low or "rate" in low):
+        return "Instagram yêu cầu đăng nhập với video này. Hiện chỉ tải được bài công khai không cần đăng nhập."
     if "private" in low or "login" in low or "log in" in low or "cookies" in low:
         return "Video riêng tư hoặc cần đăng nhập. Chỉ tải được video công khai."
     if "unsupported url" in low:
@@ -297,10 +393,6 @@ def read_token(token: str):
 
 
 # ---------------- LINK TẢI BẢN GHÉP (ký HMAC, hết hạn sau 2 giờ) ----------------
-DL_HOSTS = ("fbcdn.net", "googlevideo.com", "douyinvod.com", "zjcdn.com", "bytecdn.cn",
-            "amemv.com", "snssdk.com", "douyin.com", "ibytedtos.com", "byteimg.com")
-
-
 def _b64e(b):
     return base64.urlsafe_b64encode(b).decode().rstrip("=")
 
@@ -322,8 +414,19 @@ def make_dl(fmt, title, platform, link="", channel=""):
         payload = {"v": fmt["src_url"], "m": "mp3"}
     else:
         payload = {"v": fmt["url"]}
+    if fmt.get("hdr"):
+        payload["h"] = fmt["hdr"]
     payload.update({"p": platform, "n": file_name(title, fmt["ext"]), "x": int(time.time()) + 7200,
                     "t": (title or "")[:150], "o": (channel or "")[:80], "q": fmt.get("label", ""), "l": link})
+    d = _b64e(json.dumps(payload, separators=(",", ":")).encode())
+    sig = hmac.new(LINK_SECRET.encode(), d.encode(), hashlib.sha256).hexdigest()[:32]
+    return f"/api/dl?d={d}&s={sig}"
+
+
+def make_sub_dl(sub, title, platform, link=""):
+    payload = {"v": sub["url"], "m": "srt", "p": platform, "h": sub.get("hdr") or {},
+               "n": f"plt-save_{safe_name(title)}_{safe_name(sub['lang'])}.srt", "x": int(time.time()) + 7200,
+               "t": (title or "")[:150], "q": "Phụ đề " + sub.get("name", sub["lang"]), "l": link}
     d = _b64e(json.dumps(payload, separators=(",", ":")).encode())
     sig = hmac.new(LINK_SECRET.encode(), d.encode(), hashlib.sha256).hexdigest()[:32]
     return f"/api/dl?d={d}&s={sig}"
@@ -341,25 +444,65 @@ def read_dl(d, sig):
         return None
     if p.get("x", 0) < time.time():
         return None
-    for u in [p.get("v")] + ([p["a"]] if p.get("a") else []):
-        host = urllib.parse.urlparse(u or "").hostname or ""
-        if not any(host == h or host.endswith("." + h) for h in DL_HOSTS):
-            return None
+    if not str(p.get("v", "")).startswith(("http://", "https://")):
+        return None
     return p
 
 
-def mp3_cmd(src, platform, out="pipe:1"):
+FRAG = ["-movflags", "frag_keyframe+empty_moov+default_base_moof"]
+
+
+def mp3_cmd(src, platform, out="pipe:1", hdr=None, clip=None):
     """Chuyển âm thanh sang MP3 128k (dùng bộ mã hoá MP3 có sẵn trong ffmpeg)."""
-    return [ffmpeg_exe(), "-loglevel", "error", "-y", "-user_agent", ua_for(platform), "-i", src,
-            "-vn", "-ac", "2", "-b:a", "128k", "-f", "mp3", out]
+    return [ffmpeg_exe(), "-loglevel", "error", "-y"] + ff_input(src, platform, hdr, clip) + \
+        ["-vn", "-ac", "2", "-b:a", "128k", "-f", "mp3", out]
 
 
-def stream_merge_cmd(video_url, audio_url, platform):
-    """Lệnh ffmpeg ghép 2 luồng từ link, xuất MP4 phân mảnh ra stdout để truyền thẳng về trình duyệt."""
-    ua = ua_for(platform)
-    return [ffmpeg_exe(), "-loglevel", "error", "-user_agent", ua, "-i", video_url,
-            "-user_agent", ua, "-i", audio_url, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy",
-            "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1"]
+def stream_merge_cmd(video_url, audio_url, platform, hdr=None, clip=None, out="pipe:1"):
+    """Ghép hình + tiếng từ link (không mã hoá lại). out=pipe:1 -> MP4 phân mảnh để truyền thẳng."""
+    tail = FRAG if out == "pipe:1" else ["-movflags", "+faststart"]
+    return [ffmpeg_exe(), "-loglevel", "error", "-y"] + ff_input(video_url, platform, hdr, clip) + \
+        ff_input(audio_url, platform, hdr, clip) + ["-map", "0:v:0", "-map", "1:a:0", "-c", "copy"] + \
+        tail + ["-f", "mp4", out]
+
+
+def single_cmd(url, platform, ext, hdr=None, clip=None, out="pipe:1"):
+    """Tải 1 file (có thể cắt đoạn), không mã hoá lại."""
+    if ext == "mp3":
+        fmt = ["-f", "mp3"]
+    elif ext == "webm":
+        fmt = ["-f", "webm"]
+    else:
+        fmt = (FRAG if out == "pipe:1" else ["-movflags", "+faststart"]) + ["-f", "mp4"]
+    return [ffmpeg_exe(), "-loglevel", "error", "-y"] + ff_input(url, platform, hdr, clip) + \
+        ["-map", "0", "-c", "copy"] + fmt + [out]
+
+
+def srt_cmd(url, platform, hdr=None):
+    """Chuyển phụ đề (VTT/TTML…) sang SRT."""
+    return [ffmpeg_exe(), "-loglevel", "error"] + ff_input(url, platform, hdr) + ["-f", "srt", "pipe:1"]
+
+
+def parse_clip(start, end, duration=None):
+    """Đọc khoảng cắt (giây). Trả (bắt đầu, độ dài) hoặc None nếu không cắt / không hợp lệ."""
+    try:
+        a, b = float(start or 0), float(end or 0)
+    except (TypeError, ValueError):
+        return None
+    if a < 0 or b <= a or b - a > 3600:
+        return None
+    if duration and a >= duration:
+        return None
+    if a == 0 and duration and b >= duration:
+        return None  # cắt cả video = không cắt
+    return (round(a, 2), round(b - a, 2))
+
+
+def clip_tag(clip):
+    if not clip:
+        return ""
+    f = lambda x: f"{int(x // 60)}m{int(x % 60):02d}s"
+    return f"_cat-{f(clip[0])}-{f(clip[0] + clip[1])}"
 
 
 # ---------------- NHẬT KÝ (Google Sheet qua Apps Script) ----------------
@@ -408,11 +551,11 @@ def tg(method, **kw):
     return j["result"]
 
 
-def download_tmp(url, platform, ext):
+def download_tmp(url, platform, ext, hdr=None):
     """Tải file về /tmp, dừng nếu quá 50MB. Trả đường dẫn."""
     fd, path = tempfile.mkstemp(suffix="." + ext, dir="/tmp")
     total = 0
-    with requests.get(url, headers={"User-Agent": ua_for(platform)}, stream=True, timeout=20) as r, \
+    with requests.get(url, headers=http_headers(platform, hdr), stream=True, timeout=20) as r, \
             os.fdopen(fd, "wb") as f:
         r.raise_for_status()
         for chunk in r.iter_content(1024 * 256):
@@ -452,26 +595,47 @@ def merge_av(video_path, audio_path):
     return out
 
 
-def send_to_chat(chat_id, info, fmt, platform):
+def run_to_file(cmd, path, err):
+    r = subprocess.run(cmd, capture_output=True, timeout=110)
+    if r.returncode != 0 or not os.path.exists(path) or os.path.getsize(path) < 1000:
+        raise ValueError(err)
+    if os.path.getsize(path) > TG_LIMIT:
+        raise ValueError("File lớn hơn 50MB, bot Telegram không gửi được. Vui lòng chọn chất lượng thấp hơn hoặc cắt ngắn lại.")
+    return path
+
+
+def build_file(fmt, platform, clip, paths):
+    """Tạo file để gửi Telegram (có thể cắt đoạn). Ghi các file tạm vào paths để dọn sau."""
+    hdr = fmt.get("hdr") or {}
+    fd, out = tempfile.mkstemp(suffix="." + fmt["ext"], dir="/tmp")
+    os.close(fd)
+    paths.append(out)
+    if fmt["kind"] == "mp3":
+        return run_to_file(mp3_cmd(fmt["src_url"], platform, out, hdr, clip), out, "Chuyển MP3 thất bại, vui lòng thử lại.")
+    if fmt["kind"] == "merge":
+        if not clip:
+            v = download_tmp(fmt["video_url"], platform, "mp4", hdr); paths.append(v)
+            a = download_tmp(fmt["audio_url"], platform, "m4a", hdr); paths.append(a)
+            m = merge_av(v, a); paths.append(m)
+            return m
+        return run_to_file(stream_merge_cmd(fmt["video_url"], fmt["audio_url"], platform, hdr, clip, out), out,
+                           "Ghép/cắt video thất bại, vui lòng thử lại.")
+    if clip:
+        return run_to_file(single_cmd(fmt["url"], platform, fmt["ext"], hdr, clip, out), out,
+                           "Cắt đoạn thất bại, vui lòng thử lại.")
+    path = download_tmp(fmt["url"], platform, fmt["ext"], hdr); paths.append(path)
+    return path
+
+
+def send_to_chat(chat_id, info, fmt, platform, clip=None):
     title = info.get("title") or "Video"
     paths = []
     try:
-        if fmt["kind"] == "mp3":
-            src = download_tmp(fmt["src_url"], platform, "src"); paths.append(src)
-            path = src + ".mp3"; paths.append(path)
-            r = subprocess.run(mp3_cmd(src, platform, path), capture_output=True, timeout=60)
-            if r.returncode != 0 or not os.path.exists(path):
-                raise ValueError("Chuyển MP3 thất bại, vui lòng thử lại.")
-            if os.path.getsize(path) > TG_LIMIT:
-                raise ValueError("File MP3 lớn hơn 50MB, bot Telegram không gửi được.")
-        elif fmt["kind"] == "merge":
-            v = download_tmp(fmt["video_url"], platform, "mp4"); paths.append(v)
-            a = download_tmp(fmt["audio_url"], platform, "m4a"); paths.append(a)
-            path = merge_av(v, a); paths.append(path)
-        else:
-            path = download_tmp(fmt["url"], platform, fmt["ext"]); paths.append(path)
-        caption = f"🎬 {title[:300]}\n🎞 {fmt['label']}\n\n{PROMO}"
-        fname = file_name(title, fmt["ext"])
+        path = build_file(fmt, platform, clip, paths)
+        label = fmt["label"] + (f" · cắt {clip[0]:g}s–{clip[0] + clip[1]:g}s" if clip else "")
+        caption = f"🎬 {title[:300]}\n🎞 {label}\n\n{PROMO}"
+        name = file_name(title, fmt["ext"])
+        fname = name.rsplit(".", 1)[0] + clip_tag(clip) + "." + fmt["ext"]
         with open(path, "rb") as fh:
             if fmt["kind"] in ("audio", "mp3"):
                 tg("sendAudio", data={"chat_id": chat_id, "caption": caption, "title": title[:60]},
