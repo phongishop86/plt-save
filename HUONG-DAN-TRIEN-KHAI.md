@@ -1,4 +1,4 @@
-# PLT Tải Video – Web v1.8.0 (build 20261212-1800)
+# PLT Tải Video – Web v1.8.0 (build 20261215-1600)
 
 Tính năng: chọn chất lượng có hiện dung lượng → chọn nơi lưu: **Tải về máy** hoặc **Gửi qua Telegram** (bot, ≤50MB).
 Góc **Extension** chỉ hiện trên máy tính, file nằm ở `download/plt-taivideo-ext.zip`.
@@ -104,3 +104,8 @@ Vercel → Settings → Domains → thêm `save.phatloctech.vn`. Vào trang qu�
 - **✂️ Cắt đoạn**: chọn Từ/Đến (phút:giây) khi tải về hoặc gửi Telegram; cắt không mã hoá lại nên lệch tối đa vài giây theo khung hình gần nhất; tên file thêm `_cat-0m30s-1m15s`.
 - **📝 Phụ đề (.srt)**: phụ đề có sẵn trên nền tảng (của người đăng + tự động gốc/Việt/Anh).
 - **Lồng tiếng**: cửa sổ nổi kèm phụ đề (Chrome/Edge máy tính), 3 kiểu phụ đề + cỡ chữ + kéo vị trí, tải phụ đề tiếng Việt `.srt`, ô nhập API key Gemini riêng (bỏ giới hạn 5 lượt/ngày; key chỉ gửi kèm lượt dịch, máy chủ không lưu).
+
+## Kiểm tra cấu hình & nhật ký: /api/health
+- `https://save.phatloctech.vn/api/health` – báo biến nào trên Vercel đã có/chưa có (không hiện giá trị bí mật).
+- `https://save.phatloctech.vn/api/health?ping=<LOG_SECRET>` – gửi thử 1 dòng "Kiểm tra" vào Sheet và nói rõ lỗi: chưa có biến, chưa Redeploy, sai mã bí mật, Apps Script chưa mở "Bất kỳ ai", sai URL, thiếu doPost…
+- Lỗi ghi nhật ký cũng được in vào Vercel → Logs với chữ `PLT_LOG_FAIL`.

@@ -527,17 +527,24 @@ def client_info(headers):
 
 
 def log_event(headers=None, **row):
-    """Gửi 1 dòng nhật ký; lỗi hay chậm cũng không ảnh hưởng người dùng."""
+    """Gửi 1 dòng nhật ký; lỗi hay chậm cũng không ảnh hưởng người dùng.
+    Trả kết quả để trang kiểm tra (/api/health) dùng; lỗi được in ra Runtime Logs của Vercel."""
     if not LOG_WEBHOOK_URL:
-        return
+        return {"sent": False, "reason": "chưa có LOG_WEBHOOK_URL"}
     try:
         if headers is not None:
             for k, v in client_info(headers).items():
                 row.setdefault(k, v)
         row["ts"] = int(time.time() * 1000)
-        requests.post(LOG_WEBHOOK_URL, json={"secret": LOG_SECRET, "rows": [row]}, timeout=6)
-    except Exception:
-        pass
+        r = requests.post(LOG_WEBHOOK_URL, json={"secret": LOG_SECRET, "rows": [row]}, timeout=8)
+        body = r.text[:400]
+        ok = r.status_code == 200 and '"ok":true' in body.replace(" ", "")
+        if not ok:
+            print("PLT_LOG_FAIL", r.status_code, body[:200].replace("\n", " "), flush=True)
+        return {"sent": ok, "status": r.status_code, "body": body}
+    except Exception as e:  # noqa
+        print("PLT_LOG_FAIL", repr(e)[:200], flush=True)
+        return {"sent": False, "reason": repr(e)[:200]}
 
 
 # ---------------- TELEGRAM ----------------

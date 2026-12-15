@@ -19,6 +19,10 @@
     "api/dub.py": {
       "maxDuration": 150,
       "includeFiles": "lib/**"
+    },
+    "api/health.py": {
+      "maxDuration": 30,
+      "includeFiles": "lib/**"
     }
   }
 }
