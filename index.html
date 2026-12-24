@@ -302,6 +302,7 @@ footer a:hover{color:#fff}
     <h2 class="sec-title">Hỏi đáp</h2>
     <details><summary>Có mất phí không?</summary><p>Hoàn toàn miễn phí, không cần đăng ký.</p></details>
     <details><summary>Vì sao không tải được video?</summary><p>Chỉ tải được video công khai. Video riêng tư, nhóm kín hoặc đã xoá sẽ không tải được. YouTube đôi khi chặn máy chủ, thử lại sau ít phút.</p></details>
+    <details><summary>Video tải về không mở được trên điện thoại?</summary><p>PLT Save luôn ưu tiên chuẩn H.264 (máy nào cũng xem được). Bản gốc nén AV1/VP9 sẽ được máy chủ chuyển sang H.264 (có nhãn 🔄). Nếu vẫn lỗi, hãy chọn chất lượng thấp hơn hoặc báo Zalo cho Phát Lộc Tech để được hỗ trợ.</p></details>
     <details><summary>Video tải về lưu ở đâu?</summary><p>Máy tính: thư mục Downloads. Android: mục Tải xuống. iPhone: ứng dụng Tệp, hoặc chọn Gửi qua Telegram cho dễ lưu.</p></details>
   </section>
 </div>
@@ -443,10 +444,11 @@ function render() {
   const items = d.formats.map((f, i) => {
     const res = f.width && f.height ? `${f.width}×${f.height}` : f.height ? `${f.height}p` : "";
     const desc = f.kind === "mp3" ? "Chỉ âm thanh · máy chủ chuyển sang MP3" : f.kind === "audio" ? "Chỉ âm thanh"
-      : res || "Video";
+      : (res || "Video") + (f.tc ? " · máy chủ chuyển sang chuẩn H.264, chờ thêm chút" : "");
     const badges = (i === firstAv ? `<span class="badge b-best">Khuyên dùng</span>` : "")
       + (f.filesize && f.filesize > lim ? `<span class="badge b-big">&gt; 50MB</span>` : "")
-      + (f.kind === "video" ? `<span class="badge b-mute">Không tiếng</span>` : "");
+      + (f.kind === "video" ? `<span class="badge b-mute">Không tiếng</span>` : "")
+      + (f.tc ? `<span class="badge b-tg" title="Bản gốc nén AV1/VP9, máy chủ chuyển sang H.264 để mở được trên mọi điện thoại">🔄 Chuyển H.264</span>` : "");
     return `<label class="q ${i === sel ? "on" : ""}">
       <input type="radio" name="q" value="${i}" ${i === sel ? "checked" : ""}>
       <div class="ql"><b>${esc(f.label)}</b>${badges}<small>${desc} · ${esc(f.ext.toUpperCase())}</small></div>
@@ -475,7 +477,7 @@ function render() {
         </div>
         <div class="tg-state" id="tg-state"></div>
         ${(d.subs || []).length ? `<div class="subs"><span>📝 Phụ đề (.srt):</span> ${d.subs.map(x => `<a class="sub-a" href="${esc(x.dl)}">${esc(x.name)}</a>`).join("")}</div>` : ""}
-        <div class="tip" id="dl-tip" style="display:none">Video mở ra tab mới? Máy tính: chuột phải → <b>Lưu video thành…</b>. Điện thoại: bấm <b>⋮ → Tải xuống</b>. iPhone nên chọn <b>Gửi qua Telegram</b> để lưu dễ hơn.</div>
+        <div class="tip" id="dl-tip" style="display:none">Video mở ra tab mới? Máy tính: chuột phải → <b>Lưu video thành…</b>. Điện thoại: bấm <b>⋮ → Tải xuống</b>. iPhone: file nằm trong app <b>Tệp → Tải về</b>, mở file → <b>Chia sẻ → Lưu video</b> để đưa vào Ảnh (hoặc chọn <b>Gửi qua Telegram</b>).</div>
         ${d.platform === "youtube" ? `<div class="tip">YouTube: nút Tải về máy có thể báo lỗi 403. Khi đó bạn chọn <b>Gửi qua Telegram</b> (video dưới 50MB).</div>` : ""}
       </div></div></div>`;
 
@@ -500,7 +502,8 @@ function render() {
     if (f.dl) {                                // tải qua máy chủ, tên file plt-save_<tên video>
       location.href = f.dl + (clipValid() ? `&cs=${CLIP.a}&ce=${CLIP.b}` : "");
       $("#dl-sub").textContent = "Đang chuẩn bị file, sẽ tự tải sau vài giây...";
-      toast(f.kind === "merge" ? "⏳ Đang ghép video, file sẽ tự tải về sau vài giây" : "⏳ File sẽ tự tải về sau vài giây");
+      toast(f.tc ? "⏳ Đang chuyển video sang chuẩn mở được trên mọi điện thoại, khoảng 10–60 giây..."
+        : f.kind === "merge" || clipValid() ? "⏳ Đang ghép video thành file chuẩn, khoảng 5–30 giây..." : "⏳ File sẽ tự tải về sau vài giây", 6000);
       return;
     }
     window.open(f.url, "_blank", "noopener,noreferrer");

@@ -142,6 +142,22 @@ def douyin_info(url: str):
 
 
 # ---------------- FACEBOOK / YOUTUBE ----------------
+TRANSCODE_MAX = 600   # chỉ chuyển AV1/VP9 -> H.264 cho video ≤ 10 phút (giới hạn thời gian chạy của Vercel)
+CODEC_RANK = {"h264": 0, "hevc": 1, "vp9": 2, "av1": 3}
+
+
+def codec_family(vc):
+    """Nhóm mã hoá hình. None/không rõ: coi như H.264 (bản HD/SD có tiếng của Facebook)."""
+    v = (vc or "").lower()
+    if v.startswith(("av01", "av1")):
+        return "av1"
+    if v.startswith(("vp09", "vp9", "vp8")):
+        return "vp9"
+    if v.startswith(("hev", "hvc", "h265", "bytevc1")):
+        return "hevc"
+    return "h264"
+
+
 def ytdlp_info(url: str):
     platform = detect_platform(url)
     opts = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True,
@@ -176,6 +192,7 @@ def ytdlp_info(url: str):
         has_a = ac != "none" and not (ac is None and f.get("audio_ext") == "none")
         h, ext = f.get("height"), f.get("ext") or "mp4"
         item = {"url": furl, "hdr": hdrs.get(furl) or {}, "ext": ext, "height": h, "width": f.get("width"), "q": f.get("quality") or 0,
+                "vc": codec_family(vc) if has_v else "",
                 "filesize": f.get("filesize") or f.get("filesize_approx"), "fid": f.get("format_id") or ""}
         if has_v and has_a:
             name = f"Video {h}p" if h else f"Video {item['fid'].upper()}".strip()
@@ -196,7 +213,8 @@ def ytdlp_info(url: str):
                 res.append(x)
         return res
 
-    av.sort(key=lambda x: (-(x["height"] or 0), -x["q"], -(x["filesize"] or 0)))
+    rank = lambda x: CODEC_RANK.get(x.get("vc"), 0)
+    av.sort(key=lambda x: (-(x["height"] or 0), rank(x), -x["q"], -(x["filesize"] or 0)))
     av = dedupe(av, lambda x: x["label"])[:4]
     # âm thanh tốt nhất, ưu tiên m4a (ghép vào mp4 được)
     aonly.sort(key=lambda x: (x["ext"] != "m4a", -x["abr"], -(x["filesize"] or 0)))
@@ -206,14 +224,19 @@ def ytdlp_info(url: str):
     merged = []
     if best_audio:
         top_av = max([x["height"] or 0 for x in av] or [0])
-        vonly.sort(key=lambda x: (x["ext"] != "mp4", -(x["height"] or 0), -(x["filesize"] or 0)))
+        # cùng độ phân giải: ưu tiên H.264 (mở được trên mọi điện thoại), rồi HEVC, VP9, AV1
+        vonly.sort(key=lambda x: (x["ext"] not in ("mp4", "webm"), -(x["height"] or 0), rank(x), -(x["filesize"] or 0)))
+        dur = info.get("duration") or 0
         for v in dedupe(vonly, lambda x: x["height"]):
-            if (v["height"] or 0) > top_av and v["ext"] == "mp4" and best_audio["ext"] == "m4a":
+            tc = v["vc"] in ("av1", "vp9")  # điện thoại thường không mở được -> máy chủ chuyển sang H.264
+            if tc and (not dur or dur > TRANSCODE_MAX):
+                continue
+            if (v["height"] or 0) > top_av and best_audio["ext"] in ("m4a", "mp4"):
                 size = (v["filesize"] + best_audio["filesize"]) if v["filesize"] and best_audio["filesize"] else None
                 merged.append({"kind": "merge", "label": f"Video {v['height']}p", "ext": "mp4",
                                "height": v["height"], "width": v.get("width"), "url": "", "video_url": v["url"],
                                "hdr": v.get("hdr") or {},
-                               "audio_url": best_audio["url"], "filesize": size,
+                               "audio_url": best_audio["url"], "filesize": size, "vc": v["vc"], "tc": tc,
                                "v_size": v["filesize"], "a_size": best_audio["filesize"]})
         # đã có bản sẵn tiếng: chỉ thêm 1 bản ghép cao nhất; chưa có: tối đa 3 bản
         merged = merged[:1] if av else merged[:3]
@@ -416,6 +439,10 @@ def make_dl(fmt, title, platform, link="", channel=""):
         payload = {"v": fmt["url"]}
     if fmt.get("hdr"):
         payload["h"] = fmt["hdr"]
+    if fmt.get("tc"):
+        payload["tc"] = 1
+    if fmt.get("filesize"):
+        payload["sz"] = int(fmt["filesize"])
     payload.update({"p": platform, "n": file_name(title, fmt["ext"]), "x": int(time.time()) + 7200,
                     "t": (title or "")[:150], "o": (channel or "")[:80], "q": fmt.get("label", ""), "l": link})
     d = _b64e(json.dumps(payload, separators=(",", ":")).encode())
@@ -458,15 +485,23 @@ def mp3_cmd(src, platform, out="pipe:1", hdr=None, clip=None):
         ["-vn", "-ac", "2", "-b:a", "128k", "-f", "mp3", out]
 
 
-def stream_merge_cmd(video_url, audio_url, platform, hdr=None, clip=None, out="pipe:1"):
-    """Ghép hình + tiếng từ link (không mã hoá lại). out=pipe:1 -> MP4 phân mảnh để truyền thẳng."""
+H264 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-profile:v", "high"]
+
+
+def vcodec_args(tc):
+    """tc=True: chuyển hình sang H.264 (mở được trên mọi điện thoại); không thì giữ nguyên, rất nhanh."""
+    return H264 + ["-c:a", "copy"] if tc else ["-c", "copy"]
+
+
+def stream_merge_cmd(video_url, audio_url, platform, hdr=None, clip=None, out="pipe:1", tc=False):
+    """Ghép hình + tiếng từ link. out=file -> MP4 chuẩn (faststart) mở được trên điện thoại; pipe:1 -> MP4 phân mảnh."""
     tail = FRAG if out == "pipe:1" else ["-movflags", "+faststart"]
     return [ffmpeg_exe(), "-loglevel", "error", "-y"] + ff_input(video_url, platform, hdr, clip) + \
-        ff_input(audio_url, platform, hdr, clip) + ["-map", "0:v:0", "-map", "1:a:0", "-c", "copy"] + \
+        ff_input(audio_url, platform, hdr, clip) + ["-map", "0:v:0", "-map", "1:a:0"] + vcodec_args(tc) + \
         tail + ["-f", "mp4", out]
 
 
-def single_cmd(url, platform, ext, hdr=None, clip=None, out="pipe:1"):
+def single_cmd(url, platform, ext, hdr=None, clip=None, out="pipe:1", tc=False):
     """Tải 1 file (có thể cắt đoạn), không mã hoá lại."""
     if ext == "mp3":
         fmt = ["-f", "mp3"]
@@ -475,7 +510,7 @@ def single_cmd(url, platform, ext, hdr=None, clip=None, out="pipe:1"):
     else:
         fmt = (FRAG if out == "pipe:1" else ["-movflags", "+faststart"]) + ["-f", "mp4"]
     return [ffmpeg_exe(), "-loglevel", "error", "-y"] + ff_input(url, platform, hdr, clip) + \
-        ["-map", "0", "-c", "copy"] + fmt + [out]
+        ["-map", "0"] + vcodec_args(tc and ext == "mp4") + fmt + [out]
 
 
 def srt_cmd(url, platform, hdr=None):
@@ -603,7 +638,7 @@ def merge_av(video_path, audio_path):
 
 
 def run_to_file(cmd, path, err):
-    r = subprocess.run(cmd, capture_output=True, timeout=110)
+    r = subprocess.run(cmd, capture_output=True, timeout=250)
     if r.returncode != 0 or not os.path.exists(path) or os.path.getsize(path) < 1000:
         raise ValueError(err)
     if os.path.getsize(path) > TG_LIMIT:
@@ -620,12 +655,8 @@ def build_file(fmt, platform, clip, paths):
     if fmt["kind"] == "mp3":
         return run_to_file(mp3_cmd(fmt["src_url"], platform, out, hdr, clip), out, "Chuyển MP3 thất bại, vui lòng thử lại.")
     if fmt["kind"] == "merge":
-        if not clip:
-            v = download_tmp(fmt["video_url"], platform, "mp4", hdr); paths.append(v)
-            a = download_tmp(fmt["audio_url"], platform, "m4a", hdr); paths.append(a)
-            m = merge_av(v, a); paths.append(m)
-            return m
-        return run_to_file(stream_merge_cmd(fmt["video_url"], fmt["audio_url"], platform, hdr, clip, out), out,
+        return run_to_file(stream_merge_cmd(fmt["video_url"], fmt["audio_url"], platform, hdr, clip, out,
+                                            tc=bool(fmt.get("tc"))), out,
                            "Ghép/cắt video thất bại, vui lòng thử lại.")
     if clip:
         return run_to_file(single_cmd(fmt["url"], platform, fmt["ext"], hdr, clip, out), out,

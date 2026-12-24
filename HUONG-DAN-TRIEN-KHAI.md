@@ -1,4 +1,4 @@
-# PLT Tải Video – Web v1.8.0 (build 20261215-1600)
+# PLT Tải Video – Web v1.9.0 (build 20261224-2130)
 
 Tính năng: chọn chất lượng có hiện dung lượng → chọn nơi lưu: **Tải về máy** hoặc **Gửi qua Telegram** (bot, ≤50MB).
 Góc **Extension** chỉ hiện trên máy tính, file nằm ở `download/plt-taivideo-ext.zip`.
@@ -109,3 +109,9 @@ Vercel → Settings → Domains → thêm `save.phatloctech.vn`. Vào trang qu�
 - `https://save.phatloctech.vn/api/health` – báo biến nào trên Vercel đã có/chưa có (không hiện giá trị bí mật).
 - `https://save.phatloctech.vn/api/health?ping=<LOG_SECRET>` – gửi thử 1 dòng "Kiểm tra" vào Sheet và nói rõ lỗi: chưa có biến, chưa Redeploy, sai mã bí mật, Apps Script chưa mở "Bất kỳ ai", sai URL, thiếu doPost…
 - Lỗi ghi nhật ký cũng được in vào Vercel → Logs với chữ `PLT_LOG_FAIL`.
+
+## v1.9.0 – file tải về mở được trên mọi điện thoại
+- Lỗi cũ: Facebook hay trả bản nén **AV1** (nhiều điện thoại không giải mã được) và web ghép theo kiểu MP4 **phân mảnh** (app Ảnh iPhone / một số máy Android từ chối).
+- Nay: cùng độ phân giải luôn ưu tiên **H.264**; nếu chỉ có AV1/VP9 thì máy chủ **chuyển sang H.264** (nhãn 🔄, video ≤ 10 phút).
+- Bản ghép / cắt đoạn được tạo thành **MP4 chuẩn (faststart)** trong /tmp rồi mới gửi, có Content-Length (thấy thanh tiến độ). File > 450MB mới truyền thẳng kiểu cũ.
+- Telegram dùng cùng cách làm.

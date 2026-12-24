@@ -7,6 +7,7 @@ Link được /api/info ký sẵn (HMAC), hết hạn sau 2 giờ, chỉ nhận 
 import os
 import subprocess
 import sys
+import tempfile
 import unicodedata
 import urllib.parse
 from http.server import BaseHTTPRequestHandler
@@ -15,6 +16,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from lib import core, web  # noqa: E402
 
 CHUNK = 256 * 1024
+FILE_MODE_MAX = 450 * 1024 * 1024  # /tmp của Vercel khoảng 512MB
 
 
 def error_page(h, code, msg):
@@ -62,12 +64,21 @@ class handler(BaseHTTPRequestHandler):
                               "Không chuyển được MP3 (link gốc có thể đã hết hạn). Vui lòng thử lại.")
             event = "Tải về"
         elif p.get("a"):
-            sent = self._pipe(core.stream_merge_cmd(p["v"], p["a"], plat, hdr, clip), name, ctype,
-                              "Không ghép được video (link gốc có thể đã hết hạn). Vui lòng thử lại.")
+            tc = bool(p.get("tc"))
+            if (p.get("sz") or 0) > FILE_MODE_MAX and not tc:  # quá lớn so với /tmp: truyền thẳng như cũ
+                sent = self._pipe(core.stream_merge_cmd(p["v"], p["a"], plat, hdr, clip), name, ctype,
+                                  "Không ghép được video (link gốc có thể đã hết hạn). Vui lòng thử lại.")
+            else:  # MP4 chuẩn (faststart), mở được trên điện thoại; AV1/VP9 -> H.264
+                sent = self._file(lambda out: core.stream_merge_cmd(p["v"], p["a"], plat, hdr, clip, out, tc=tc),
+                                  name, ctype, "Không ghép được video (link gốc có thể đã hết hạn). Vui lòng thử lại.")
             event = "Tải về"
         elif clip:
-            sent = self._pipe(core.single_cmd(p["v"], plat, ext, hdr, clip), name, ctype,
-                              "Không cắt được video (link gốc có thể đã hết hạn). Vui lòng thử lại.")
+            if ext in ("mp4", "m4a"):
+                sent = self._file(lambda out: core.single_cmd(p["v"], plat, ext, hdr, clip, out, tc=bool(p.get("tc"))),
+                                  name, ctype, "Không cắt được video (link gốc có thể đã hết hạn). Vui lòng thử lại.")
+            else:
+                sent = self._pipe(core.single_cmd(p["v"], plat, ext, hdr, clip), name, ctype,
+                                  "Không cắt được video (link gốc có thể đã hết hạn). Vui lòng thử lại.")
             event = "Tải về"
         else:
             sent = self._single(p, name, ctype)
@@ -101,6 +112,39 @@ class handler(BaseHTTPRequestHandler):
         finally:
             r.close()
         return sent
+
+    def _file(self, build_cmd, name, ctype, err_msg):
+        """Tạo file MP4 chuẩn trong /tmp rồi gửi kèm Content-Length (điện thoại mở/lưu được, có thanh tiến độ)."""
+        fd, out = tempfile.mkstemp(suffix="." + (name.rsplit(".", 1)[-1] or "mp4"), dir="/tmp")
+        os.close(fd)
+        try:
+            try:
+                r = subprocess.run(build_cmd(out), capture_output=True, timeout=270)
+                ok = r.returncode == 0 and os.path.getsize(out) > 1000
+            except subprocess.TimeoutExpired:
+                ok = False
+            if not ok:
+                error_page(self, 502, err_msg)
+                return 0
+            size = os.path.getsize(out)
+            sent = 0
+            try:
+                self._headers(name, ctype, size)
+                with open(out, "rb") as fh:
+                    while True:
+                        chunk = fh.read(CHUNK)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        sent += len(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return sent
+        finally:
+            try:
+                os.remove(out)
+            except OSError:
+                pass
 
     def _pipe(self, cmd, name, ctype, err_msg):
         """Chạy ffmpeg và truyền thẳng kết quả về trình duyệt."""
