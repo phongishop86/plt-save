@@ -142,7 +142,7 @@ def douyin_info(url: str):
 
 
 # ---------------- FACEBOOK / YOUTUBE ----------------
-TRANSCODE_MAX = 600   # chỉ chuyển AV1/VP9 -> H.264 cho video ≤ 10 phút (giới hạn thời gian chạy của Vercel)
+TRANSCODE_MAX = 240   # chỉ chuyển AV1/VP9 -> H.264 cho video ≤ 4 phút (máy chủ Vercel miễn phí khá yếu)
 CODEC_RANK = {"h264": 0, "hevc": 1, "vp9": 2, "av1": 3}
 
 
@@ -227,9 +227,11 @@ def ytdlp_info(url: str):
         # cùng độ phân giải: ưu tiên H.264 (mở được trên mọi điện thoại), rồi HEVC, VP9, AV1
         vonly.sort(key=lambda x: (x["ext"] not in ("mp4", "webm"), -(x["height"] or 0), rank(x), -(x["filesize"] or 0)))
         dur = info.get("duration") or 0
+        has_h264 = any(x.get("vc") in ("h264", "hevc") for x in av + vonly)
         for v in dedupe(vonly, lambda x: x["height"]):
             tc = v["vc"] in ("av1", "vp9")  # điện thoại thường không mở được -> máy chủ chuyển sang H.264
-            if tc and (not dur or dur > TRANSCODE_MAX):
+            # Có sẵn bản H.264 (dù thấp hơn) thì bỏ bản AV1/VP9: tải nhanh, không phải chờ chuyển đổi
+            if tc and (has_h264 or not dur or dur > TRANSCODE_MAX):
                 continue
             if (v["height"] or 0) > top_av and best_audio["ext"] in ("m4a", "mp4"):
                 size = (v["filesize"] + best_audio["filesize"]) if v["filesize"] and best_audio["filesize"] else None
@@ -485,7 +487,9 @@ def mp3_cmd(src, platform, out="pipe:1", hdr=None, clip=None):
         ["-vn", "-ac", "2", "-b:a", "128k", "-f", "mp3", out]
 
 
-H264 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-profile:v", "high"]
+# Chuyển nhanh nhất có thể: ultrafast, cạnh ngắn tối đa 720 (giữ tỉ lệ), dùng hết CPU
+H264 = ["-vf", "scale='if(gt(iw,ih),-2,min(720,iw))':'if(gt(iw,ih),min(720,ih),-2)'",
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "24", "-pix_fmt", "yuv420p", "-threads", "0"]
 
 
 def vcodec_args(tc):

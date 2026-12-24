@@ -500,8 +500,7 @@ function render() {
     const f = d.formats[sel];
     if (CLIP.on && !clipValid()) return toast("Khoảng cắt chưa đúng, kiểm tra lại ô Từ / Đến.");
     if (f.dl) {                                // tải qua máy chủ, tên file plt-save_<tên video>
-      location.href = f.dl + (clipValid() ? `&cs=${CLIP.a}&ce=${CLIP.b}` : "");
-      $("#dl-sub").textContent = "Đang chuẩn bị file, sẽ tự tải sau vài giây...";
+      startDownload(f.dl + (clipValid() ? `&cs=${CLIP.a}&ce=${CLIP.b}` : ""), f);
       toast(f.tc ? "⏳ Đang chuyển video sang chuẩn mở được trên mọi điện thoại, khoảng 10–60 giây..."
         : f.kind === "merge" || clipValid() ? "⏳ Đang ghép video thành file chuẩn, khoảng 5–30 giây..." : "⏳ File sẽ tự tải về sau vài giây", 6000);
       return;
@@ -553,6 +552,38 @@ async function sendTelegram() {
     toast("⚠️ " + (e.message || "Gửi thất bại"));
     $("#tg-sub").textContent = "Gửi lỗi, bấm để thử lại";
   } finally { btn.disabled = false; }
+}
+
+/* Tải về có báo tiến trình: máy chủ đặt cookie plt_dl_<tk> = ok (bắt đầu gửi file) | err (lỗi) */
+let dlTimer = 0;
+function startDownload(url, f) {
+  clearInterval(dlTimer);
+  const tk = Math.random().toString(36).slice(2, 12), btn = $("#btn-dl"), sub = $("#dl-sub"), t0 = Date.now();
+  const full = url + "&tk=" + tk, ck = "plt_dl_" + tk + "=";
+  const ios = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+  if (ios) location.href = full;            // iPhone: Safari/Chrome hiện hộp "Tải về"
+  else {                                    // máy khác: tải trong khung ẩn, lỗi không làm rời trang
+    let fr = $("#dl-frame");
+    if (!fr) { fr = document.createElement("iframe"); fr.id = "dl-frame"; fr.style.display = "none"; document.body.append(fr); }
+    fr.onload = () => { // chỉ chạy khi máy chủ trả trang lỗi (file tải về không gọi onload)
+      try { const m = fr.contentDocument && fr.contentDocument.querySelector("h3"); if (m) finish("err", m.textContent.replace("⚠️", "").trim()); } catch {}
+    };
+    fr.src = full;
+  }
+  btn.disabled = true;
+  const finish = (st, msg) => {
+    clearInterval(dlTimer); btn.disabled = false;
+    document.cookie = ck + "; Max-Age=0; Path=/";
+    if (st === "ok") { sub.textContent = "✅ Đang tải về máy, xem thanh tải của trình duyệt"; toast("✅ File đang tải về máy"); }
+    else { sub.textContent = "⚠️ Tải lỗi, thử lại hoặc chọn chất lượng thấp hơn"; toast("⚠️ " + (msg || "Tải lỗi. Thử lại hoặc chọn chất lượng thấp hơn."), 6000); }
+  };
+  dlTimer = setInterval(() => {
+    const sec = Math.round((Date.now() - t0) / 1000);
+    if (document.cookie.includes(ck + "ok")) return finish("ok");
+    if (document.cookie.includes(ck + "err")) return finish("err");
+    sub.textContent = `⏳ Đang chuẩn bị file... ${sec}s` + (f && f.tc ? " (đang chuyển chuẩn H.264)" : "");
+    if (sec >= 150) finish("err", "Quá thời gian chờ. Vui lòng chọn chất lượng thấp hơn hoặc cắt ngắn video.");
+  }, 700);
 }
 
 /* Nút tải nổi (extension) mở web kèm pick=best|720|mp3: tự chọn chất lượng rồi tự tải */

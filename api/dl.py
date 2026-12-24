@@ -15,6 +15,7 @@ from http.server import BaseHTTPRequestHandler
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from lib import core, web  # noqa: E402
 
+EARLY = 8  # giây
 CHUNK = 256 * 1024
 FILE_MODE_MAX = 450 * 1024 * 1024  # /tmp của Vercel khoảng 512MB
 
@@ -26,11 +27,20 @@ def error_page(h, code, msg):
     h.send_response(code)
     h.send_header("Content-Type", "text/html; charset=utf-8")
     h.send_header("Content-Length", str(len(body)))
+    try:
+        h._ready_cookie("err")  # trang web đọc cookie này để báo lỗi tại chỗ
+    except Exception:
+        pass
     h.end_headers()
     h.wfile.write(body)
 
 
 class handler(BaseHTTPRequestHandler):
+    def _ready_cookie(self, val):
+        tk = "".join(ch for ch in (web.query(self).get("tk") or "") if ch.isalnum())[:20]
+        if tk:
+            self.send_header("Set-Cookie", f"plt_dl_{tk}={val}; Path=/; Max-Age=120; SameSite=Lax")
+
     def _headers(self, name, ctype, length=None):
         ascii_name = unicodedata.normalize("NFKD", name.replace("đ", "d").replace("Đ", "D"))
         ascii_name = ascii_name.encode("ascii", "ignore").decode().replace('"', "") or "plt-save.mp4"
@@ -40,6 +50,7 @@ class handler(BaseHTTPRequestHandler):
                          f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{urllib.parse.quote(name)}")
         if length:
             self.send_header("Content-Length", str(length))
+        self._ready_cookie("ok")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
 
@@ -114,33 +125,47 @@ class handler(BaseHTTPRequestHandler):
         return sent
 
     def _file(self, build_cmd, name, ctype, err_msg):
-        """Tạo file MP4 chuẩn trong /tmp rồi gửi kèm Content-Length (điện thoại mở/lưu được, có thanh tiến độ)."""
+        """Tạo file MP4 chuẩn trong /tmp rồi gửi (điện thoại mở/lưu được).
+        Xong trong EARLY giây: gửi kèm Content-Length. Lâu hơn: gửi header sớm để trình duyệt/Vercel
+        không cắt kết nối (lỗi ERR_CONNECTION_CLOSED), rồi gửi file khi xong."""
         fd, out = tempfile.mkstemp(suffix="." + (name.rsplit(".", 1)[-1] or "mp4"), dir="/tmp")
         os.close(fd)
+        proc = subprocess.Popen(build_cmd(out), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        early = False
         try:
             try:
-                r = subprocess.run(build_cmd(out), capture_output=True, timeout=270)
-                ok = r.returncode == 0 and os.path.getsize(out) > 1000
+                proc.wait(timeout=EARLY)
             except subprocess.TimeoutExpired:
-                ok = False
+                early = True
+                self._headers(name, ctype)          # trình duyệt bắt đầu hiện mục tải, chờ dữ liệu
+                self.wfile.flush()
+                try:
+                    proc.wait(timeout=265 - EARLY)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+            ok = proc.returncode == 0 and os.path.getsize(out) > 1000
             if not ok:
-                error_page(self, 502, err_msg)
+                if not early:
+                    error_page(self, 502, err_msg)
                 return 0
-            size = os.path.getsize(out)
             sent = 0
             try:
-                self._headers(name, ctype, size)
+                if not early:
+                    self._headers(name, ctype, os.path.getsize(out))
                 with open(out, "rb") as fh:
                     while True:
                         chunk = fh.read(CHUNK)
                         if not chunk:
                             break
                         self.wfile.write(chunk)
+                        self.wfile.flush()
                         sent += len(chunk)
             except (BrokenPipeError, ConnectionResetError):
                 pass
             return sent
         finally:
+            if proc.poll() is None:
+                proc.kill()
             try:
                 os.remove(out)
             except OSError:
