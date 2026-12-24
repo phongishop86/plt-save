@@ -158,6 +158,31 @@ def codec_family(vc):
     return "h264"
 
 
+def slim_videos(vids, keep=3):
+    """Gọn danh sách: bản cao nhất (có thể 1080p/2K/4K) + 1 bản ~720p + 1 bản nhẹ ~480p trở xuống.
+    Cùng độ phân giải: ưu tiên bản có sẵn tiếng (tải thẳng, nhanh hơn bản ghép)."""
+    vids = sorted(vids, key=lambda x: (-(x.get("height") or 0), x["kind"] != "av"))
+    uniq, seen = [], set()
+    for v in vids:
+        k = v.get("height") or v["label"]
+        if k not in seen:
+            seen.add(k)
+            uniq.append(v)
+    if len(uniq) <= keep:
+        return uniq
+    pick = [uniq[0]]
+    for cap in (720, 480):
+        c = next((v for v in uniq if v not in pick and (v.get("height") or 0) <= cap), None)
+        if c:
+            pick.append(c)
+    for v in uniq:                       # còn thiếu thì lấy thêm theo thứ tự cao → thấp
+        if len(pick) >= keep:
+            break
+        if v not in pick:
+            pick.append(v)
+    return sorted(pick, key=lambda x: -(x.get("height") or 0))
+
+
 def ytdlp_info(url: str):
     platform = detect_platform(url)
     opts = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True,
@@ -190,6 +215,10 @@ def ytdlp_info(url: str):
         # yt-dlp: "none" = KHÔNG có; None = không rõ (bản HD/SD Facebook có tiếng thuộc loại này)
         has_v = vc != "none" and not (vc is None and f.get("video_ext") == "none")
         has_a = ac != "none" and not (ac is None and f.get("audio_ext") == "none")
+        fid0 = str(f.get("format_id") or "")
+        # Facebook DASH: mã kết thúc bằng "v" là hình KHÔNG tiếng (yt-dlp đôi khi không ghi codec)
+        if platform == "facebook" and ac is None and re.fullmatch(r"\d+v", fid0):
+            has_a = False
         h, ext = f.get("height"), f.get("ext") or "mp4"
         item = {"url": furl, "hdr": hdrs.get(furl) or {}, "ext": ext, "height": h, "width": f.get("width"), "q": f.get("quality") or 0,
                 "vc": codec_family(vc) if has_v else "",
@@ -215,7 +244,7 @@ def ytdlp_info(url: str):
 
     rank = lambda x: CODEC_RANK.get(x.get("vc"), 0)
     av.sort(key=lambda x: (-(x["height"] or 0), rank(x), -x["q"], -(x["filesize"] or 0)))
-    av = dedupe(av, lambda x: x["label"])[:4]
+    av = dedupe(av, lambda x: x["label"])
     # âm thanh tốt nhất, ưu tiên m4a (ghép vào mp4 được)
     aonly.sort(key=lambda x: (x["ext"] != "m4a", -x["abr"], -(x["filesize"] or 0)))
     best_audio = aonly[0] if aonly else None
@@ -235,15 +264,14 @@ def ytdlp_info(url: str):
                 continue
             if (v["height"] or 0) > top_av and best_audio["ext"] in ("m4a", "mp4"):
                 size = (v["filesize"] + best_audio["filesize"]) if v["filesize"] and best_audio["filesize"] else None
-                merged.append({"kind": "merge", "label": f"Video {v['height']}p", "ext": "mp4",
-                               "height": v["height"], "width": v.get("width"), "url": "", "video_url": v["url"],
+                hh = min(v["height"], 720) if tc else v["height"]   # bản chuyển H.264 ra tối đa 720p
+                merged.append({"kind": "merge", "label": f"Video {hh}p", "ext": "mp4",
+                               "height": hh, "width": v.get("width"), "url": "", "video_url": v["url"],
                                "hdr": v.get("hdr") or {},
                                "audio_url": best_audio["url"], "filesize": size, "vc": v["vc"], "tc": tc,
                                "v_size": v["filesize"], "a_size": best_audio["filesize"]})
-        # đã có bản sẵn tiếng: chỉ thêm 1 bản ghép cao nhất; chưa có: tối đa 3 bản
-        merged = merged[:1] if av else merged[:3]
 
-    formats = av + merged + ([best_audio] if best_audio else [])
+    formats = slim_videos(av + merged) + ([best_audio] if best_audio else [])
     for f in formats:
         for k in ("q", "fid", "abr"):
             f.pop(k, None)

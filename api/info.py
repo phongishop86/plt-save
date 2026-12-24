@@ -17,7 +17,11 @@ def public(data):
     if not data.get("ok"):
         return data
     out = dict(data)
-    out["formats"] = [{k: v for k, v in f.items() if k not in HIDDEN} for f in data["formats"]]
+    fm = data["formats"]
+    # Có MP3 thì ẩn bản "Âm thanh M4A/WEBM" cho gọn (vẫn giữ nội bộ để chuyển MP3, lồng tiếng)
+    if any(f["kind"] == "mp3" for f in fm):
+        fm = [f for f in fm if not (f["kind"] == "audio" and f.get("ext") != "mp3")]
+    out["formats"] = [{k: v for k, v in f.items() if k not in HIDDEN} for f in fm]
     out["subs"] = [{k: v for k, v in sb.items() if k not in ("url", "hdr")} for sb in data.get("subs", [])]
     return out
 
