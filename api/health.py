@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from lib import core, web  # noqa: E402
 
-VERSION = "1.10.0 (build 20261224-2200)"
+VERSION = "1.11.0 (build 20261225-1105)"
 
 
 def diagnose(res):

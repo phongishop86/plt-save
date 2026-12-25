@@ -12,11 +12,13 @@ SOURCES = {"web": "Web", "share": "Nút Chia sẻ", "pwa": "Ứng dụng (PWA)"}
 HIDDEN = ("hdr", "src_url", "video_url", "audio_url", "v_size", "a_size")
 
 
-def public(data):
+def public(data, debug=False):
     """Bỏ header/cookie và link nội bộ trước khi gửi cho trình duyệt."""
     if not data.get("ok"):
         return data
     out = dict(data)
+    if not debug:
+        out.pop("_raw", None)
     fm = data["formats"]
     # Có MP3 thì ẩn bản "Âm thanh M4A/WEBM" cho gọn (vẫn giữ nội bộ để chuyển MP3, lồng tiếng)
     if any(f["kind"] == "mp3" for f in fm):
@@ -26,9 +28,10 @@ def public(data):
     return out
 
 
-def respond(h, url, src):
+def respond(h, url, src, debug=""):
     code, data = core.get_info(url)
-    web.send_json(h, code, public(data))
+    sec = os.environ.get("LOG_SECRET", "")
+    web.send_json(h, code, public(data, bool(sec) and debug == sec))
     # ghi nhật ký SAU khi đã trả kết quả cho người dùng
     core.log_event(h.headers, event="Lấy link", platform=data.get("platform", ""),
                    link=data.get("link") or (url or "")[:500], title=data.get("title", ""),
@@ -40,7 +43,7 @@ def respond(h, url, src):
 class handler(BaseHTTPRequestHandler):
     def do_GET(self):
         q = web.query(self)
-        respond(self, q.get("url", ""), q.get("src", "web"))
+        respond(self, q.get("url", ""), q.get("src", "web"), q.get("debug", ""))
 
     def do_POST(self):
         b = web.read_json(self)

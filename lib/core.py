@@ -97,6 +97,128 @@ def _http_get(url, ua=MOBILE_UA):
     return r.url, r.text
 
 
+# ---------------- FACEBOOK: BỘ ĐỌC DỰ PHÒNG ----------------
+# Khi yt-dlp không ra bản video nào (Facebook đổi cấu trúc), tự đọc trang như trình duyệt thật:
+#  B1. Mở link (share/r, share/v, fb.watch...) -> theo chuyển hướng để lấy mã video.
+#  B2. Lấy HTML ở nhiều "giao diện" (www desktop, m. mobile, mbasic) với dấu vân tay Chrome.
+#  B3. Tìm link MP4 có tiếng (browser_native_hd/sd, playable_url...) gần mã video.
+#  B4. Không có thì lấy bộ DASH (hình riêng + tiếng riêng) để máy chủ ghép.
+FB_PROG_RE = re.compile(r'"(browser_native_hd_url|browser_native_sd_url|playable_url_quality_hd|playable_url|hd_src|sd_src|hd_src_no_ratelimit|sd_src_no_ratelimit)"\s*:\s*"((?:[^"\\]|\\.)+)"')
+FB_DASH_RE = re.compile(r'\{[^{}]*?"base_url"\s*:\s*"((?:[^"\\]|\\.)+)"[^{}]*?\}')
+
+
+def _unjson(x):
+    try:
+        return json.loads('"' + x + '"')
+    except Exception:
+        return None
+
+
+def _fb_get(url, ua):
+    hdr = {"User-Agent": ua, "Accept-Language": "vi-VN,vi;q=0.9,en;q=0.8",
+           "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+           "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Site": "none", "Sec-Fetch-Dest": "document"}
+    try:
+        from curl_cffi import requests as creq
+        r = creq.get(url, headers=hdr, impersonate="chrome", timeout=15, allow_redirects=True)
+    except Exception:
+        r = requests.get(url, headers=hdr, timeout=15, allow_redirects=True)
+    return str(r.url), r.text or ""
+
+
+def _fb_video_id(u):
+    for pat in (r"/reel/(\d+)", r"/videos/(?:[^/?]+/)?(\d+)", r"[?&]v=(\d+)", r"video_id=(\d+)", r"/watch/?\?v=(\d+)", r"story_fbid=(\d+)"):
+        m = re.search(pat, u)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def fb_scrape(url):
+    final, html = _fb_get(url, DESKTOP_UA)
+    vid = _fb_video_id(final) or _fb_video_id(url)
+    pages = [html]
+    if vid:
+        for u, ua in ((f"https://www.facebook.com/reel/{vid}", DESKTOP_UA),
+                      (f"https://m.facebook.com/watch/?v={vid}", MOBILE_UA),
+                      (f"https://mbasic.facebook.com/watch/?v={vid}", MOBILE_UA)):
+            if any("fbcdn" in p and FB_PROG_RE.search(p) for p in pages):
+                break
+            try:
+                pages.append(_fb_get(u, ua)[1])
+            except Exception:
+                pass
+    title = ""
+    hd = sd = ""
+    dash_v, dash_a = [], []
+    for txt in pages:
+        if not title:
+            m = re.search(r'<meta property="og:title" content="([^"]{1,300})"', txt) or re.search(r"<title>([^<]{1,300})</title>", txt)
+            title = html_unescape(m.group(1)) if m else ""
+        anchor = txt.find(vid) if vid else -1
+        cands = []
+        for m in FB_PROG_RE.finditer(txt):
+            u = _unjson(m.group(2))
+            if not u or "fbcdn" not in u:
+                continue
+            dist = abs(m.start() - anchor) if anchor >= 0 else m.start()
+            cands.append((dist, "hd" in m.group(1), u))
+        cands.sort(key=lambda c: c[0])
+        for _, is_hd, u in cands:
+            if is_hd and not hd:
+                hd = u
+            if not is_hd and not sd:
+                sd = u
+        for m in FB_DASH_RE.finditer(txt):
+            blk, u = m.group(0), _unjson(m.group(1))
+            if not u or "fbcdn" not in u:
+                continue
+            mh = re.search(r'"height"\s*:\s*(\d+)', blk)
+            mime = re.search(r'"mime_type"\s*:\s*"([^"]+)"', blk)
+            mime = mime.group(1) if mime else ""
+            if mime.startswith("audio"):
+                dash_a.append(u)
+            elif mime.startswith("video") and mh:
+                cod = re.search(r'"codecs"\s*:\s*"([^"]+)"', blk)
+                dash_v.append({"url": u, "height": int(mh.group(1)), "vc": codec_family(cod.group(1) if cod else "")})
+        if hd or sd:
+            break
+    return {"title": title, "hd": hd, "sd": sd, "dash_v": dash_v, "dash_a": dash_a[:1], "vid": vid}
+
+
+def html_unescape(t):
+    import html as _h
+    return _h.unescape(t)
+
+
+def fb_fallback_formats(url):
+    """Danh sách định dạng từ bộ đọc dự phòng (cùng khuôn với ytdlp_info)."""
+    r = fb_scrape(url)
+    hdr = {"Referer": "https://www.facebook.com/"}
+    fm = []
+    for key, name in (("hd", "HD"), ("sd", "SD")):
+        if r[key]:
+            fm.append({"kind": "av", "label": f"Video {name}", "url": r[key], "ext": "mp4", "hdr": hdr,
+                       "height": None, "width": None, "vc": "h264", "filesize": None})
+    if r["dash_a"] and r["dash_v"]:
+        a = r["dash_a"][0]
+        vids = sorted(r["dash_v"], key=lambda x: (-x["height"], CODEC_RANK.get(x["vc"], 0)))
+        has_h264 = any(v["vc"] in ("h264", "hevc") for v in vids)
+        seen = set()
+        for v in vids:
+            tc = v["vc"] in ("av1", "vp9")
+            if v["height"] in seen or (tc and has_h264):
+                continue
+            seen.add(v["height"])
+            hh = min(v["height"], 720) if tc else v["height"]
+            fm.append({"kind": "merge", "label": f"Video {hh}p", "ext": "mp4", "height": hh, "width": None, "url": "",
+                       "video_url": v["url"], "audio_url": a, "hdr": hdr, "filesize": None, "vc": v["vc"], "tc": tc,
+                       "v_size": None, "a_size": None})
+        fm.append({"kind": "audio", "label": "Âm thanh M4A", "url": a, "ext": "m4a", "hdr": hdr, "height": None, "filesize": None})
+    vids = slim_videos([f for f in fm if f["kind"] in ("av", "merge")])
+    return r["title"], vids + [f for f in fm if f["kind"] == "audio"]
+
+
 def douyin_info(url: str):
     final_url, _ = _http_get(url)
     m = (re.search(r"/video/(\d+)", final_url) or re.search(r"modal_id=(\d+)", final_url)
@@ -262,10 +384,11 @@ def ytdlp_info(url: str):
             # Có sẵn bản H.264 (dù thấp hơn) thì bỏ bản AV1/VP9: tải nhanh, không phải chờ chuyển đổi
             if tc and (has_h264 or not dur or dur > TRANSCODE_MAX):
                 continue
-            if (v["height"] or 0) > top_av and best_audio["ext"] in ("m4a", "mp4"):
+            # không rõ độ phân giải: vẫn nhận nếu chưa có bản sẵn tiếng nào
+            if ((v["height"] or 0) > top_av or (not v["height"] and not av)) and best_audio["ext"] in ("m4a", "mp4"):
                 size = (v["filesize"] + best_audio["filesize"]) if v["filesize"] and best_audio["filesize"] else None
-                hh = min(v["height"], 720) if tc else v["height"]   # bản chuyển H.264 ra tối đa 720p
-                merged.append({"kind": "merge", "label": f"Video {hh}p", "ext": "mp4",
+                hh = min(v["height"] or 720, 720) if tc else v["height"]   # bản chuyển H.264 ra tối đa 720p
+                merged.append({"kind": "merge", "label": f"Video {hh}p" if hh else "Video HD", "ext": "mp4",
                                "height": hh, "width": v.get("width"), "url": "", "video_url": v["url"],
                                "hdr": v.get("hdr") or {},
                                "audio_url": best_audio["url"], "filesize": size, "vc": v["vc"], "tc": tc,
@@ -278,7 +401,9 @@ def ytdlp_info(url: str):
     if not formats and info.get("url"):
         formats = [{"label": "Video", "url": info["url"], "ext": info.get("ext", "mp4"), "hdr": hdrs.get(info["url"]) or {},
                     "kind": "av", "height": info.get("height"), "filesize": None}]
-    return {"title": info.get("title"), "thumbnail": info.get("thumbnail"),
+    raw = [[f.get("format_id"), f.get("protocol"), f.get("ext"), f.get("vcodec"), f.get("acodec"), f.get("height")]
+           for f in (info.get("formats") or [])][:40]
+    return {"_raw": raw, "title": info.get("title"), "thumbnail": info.get("thumbnail"),
             "channel": info.get("uploader") or info.get("channel") or info.get("creator") or "",
             "duration": info.get("duration"), "formats": formats, "subs": pick_subs(info, hdrs)}
 
@@ -385,6 +510,30 @@ def extract_link(text: str):
     return m.group(0) if m else None
 
 
+def facebook_info(url):
+    """yt-dlp trước; không ra bản video có tiếng thì dùng bộ đọc dự phòng."""
+    err, data = None, None
+    try:
+        data = ytdlp_info(url)
+    except Exception as e:  # noqa
+        err = e
+    if data and any(f["kind"] in ("av", "merge") for f in data["formats"]):
+        return data
+    try:
+        title, fm = fb_fallback_formats(url)
+    except Exception:
+        title, fm = "", []
+    if any(f["kind"] in ("av", "merge") for f in fm):
+        base = data or {"title": title, "thumbnail": None, "channel": "", "duration": None, "subs": []}
+        base["formats"] = fm
+        base["title"] = base.get("title") or title or "Video Facebook"
+        base["via"] = "fallback"
+        return base
+    if data:
+        return data
+    raise err or ValueError("Không lấy được video Facebook.")
+
+
 def get_info(raw: str, with_size=True):
     """Trả (mã http, dữ liệu)."""
     url = extract_link(raw)
@@ -394,7 +543,12 @@ def get_info(raw: str, with_size=True):
     if platform == "other":
         return 400, {"ok": False, "error": "Hiện hỗ trợ Facebook, YouTube, TikTok, Douyin, Instagram, Bilibili, X (Twitter), Vimeo."}
     try:
-        data = douyin_info(url) if platform == "douyin" else ytdlp_info(url)
+        if platform == "douyin":
+            data = douyin_info(url)
+        elif platform == "facebook":
+            data = facebook_info(url)
+        else:
+            data = ytdlp_info(url)
         if not data["formats"]:
             return 422, {"ok": False, "error": "Không tìm thấy định dạng tải được."}
         add_mp3(data)
